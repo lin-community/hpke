@@ -1,0 +1,116 @@
+//! RFC 9180 §7.3 AEAD ciphers (`AES-128-GCM`, `AES-256-GCM`, `ChaCha20Poly1305`).
+
+import std.crypto
+
+/// RFC 9180 AEAD algorithm identifier.
+pub enum AeadId {
+	Aes128Gcm
+	Aes256Gcm
+	ChaCha20Poly1305
+}
+
+def AeadId {
+	/// Returns the 2-byte big-endian RFC 9180 numeric AEAD identifier.
+	pub fun Id(self) -> U16 {
+		match self {
+			.Aes128Gcm => 0x0001u16
+			.Aes256Gcm => 0x0002u16
+			.ChaCha20Poly1305 => 0x0003u16
+		}
+	}
+
+	/// Returns the AEAD key length `Nk` in bytes.
+	pub fun Nk(self) -> I64 {
+		match self {
+			.Aes128Gcm => 16
+			.Aes256Gcm => 32
+			.ChaCha20Poly1305 => 32
+		}
+	}
+
+	/// Returns the AEAD nonce length `Nn` in bytes (12 for all supported AEADs).
+	pub fun Nn(self) -> I64 {
+		match self {
+			.Aes128Gcm => 12
+			.Aes256Gcm => 12
+			.ChaCha20Poly1305 => 12
+		}
+	}
+
+	/// Returns the AEAD authentication tag length `Nt` in bytes (16 for all supported AEADs).
+	pub fun Nt(self) -> I64 {
+		match self {
+			.Aes128Gcm => 16
+			.Aes256Gcm => 16
+			.ChaCha20Poly1305 => 16
+		}
+	}
+}
+
+/// Keyed AEAD cipher instance backed by `std.crypto`.
+enum AeadCipher {
+	AesGcm(crypto.AesGcm)
+	ChaCha20Poly1305(crypto.ChaCha20Poly1305)
+}
+
+def AeadCipher {
+	fun New(aeadId: AeadId, key: Slice[U8]) -> AeadCipher ! HpkeError {
+		match aeadId {
+			.Aes128Gcm => {
+				match crypto.AesGcm.New128(key) {
+					.Ok(c) => .Ok(.AesGcm(c))
+					.Err(e) => .Err(HpkeError.New(.InvalidKeyLength, e.message))
+				}
+			}
+			.Aes256Gcm => {
+				match crypto.AesGcm.New256(key) {
+					.Ok(c) => .Ok(.AesGcm(c))
+					.Err(e) => .Err(HpkeError.New(.InvalidKeyLength, e.message))
+				}
+			}
+			.ChaCha20Poly1305 => {
+				match crypto.ChaCha20Poly1305.New(key) {
+					.Ok(c) => .Ok(.ChaCha20Poly1305(c))
+					.Err(e) => .Err(HpkeError.New(.InvalidKeyLength, e.message))
+				}
+			}
+		}
+	}
+
+	fun Seal(self, nonce: Slice[U8], aad: Slice[U8], pt: Slice[U8]) -> List[U8] ! HpkeError {
+		let res = match self {
+			.AesGcm(c) => c.Seal(nonce, pt, aad)
+			.ChaCha20Poly1305(c) => c.Seal(nonce, pt, aad)
+		}
+		match res {
+			.Ok(ct) => .Ok(ct)
+			.Err(e) => .Err(HpkeError.New(.InternalError, e.message))
+		}
+	}
+
+	fun Open(self, nonce: Slice[U8], aad: Slice[U8], ct: Slice[U8]) -> List[U8] ! HpkeError {
+		let res = match self {
+			.AesGcm(c) => c.Open(nonce, ct, aad)
+			.ChaCha20Poly1305(c) => c.Open(nonce, ct, aad)
+		}
+		match res {
+			.Ok(pt) => .Ok(pt)
+			.Err(e) => .Err(HpkeError.New(.AuthenticationFailed, e.message))
+		}
+	}
+
+	fun Zeroized(self) -> AeadCipher {
+		match self {
+			.AesGcm(c) => {
+				var copy = c
+				copy.Zeroize()
+				.AesGcm(copy)
+			}
+			.ChaCha20Poly1305(c) => {
+				var copy = c
+				copy.Zeroize()
+				.ChaCha20Poly1305(copy)
+			}
+		}
+	}
+}

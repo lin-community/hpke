@@ -1,0 +1,198 @@
+//! RFC 9180 §4.1 & §7.1 DHKEM(X25519, HKDF-SHA256) (KEM ID `0x0020`).
+
+import std.crypto
+import std.rand
+
+/// RFC 9180 KEM algorithm identifier.
+pub enum KemId {
+	DhkemX25519HkdfSha256
+}
+
+def KemId {
+	/// Returns the 2-byte big-endian RFC 9180 numeric KEM identifier.
+	pub fun Id(self) -> U16 {
+		match self {
+			.DhkemX25519HkdfSha256 => 0x0020u16
+		}
+	}
+
+	/// Returns the KEM shared secret length `Nsecret` in bytes.
+	pub fun Nsecret(self) -> I64 {
+		match self {
+			.DhkemX25519HkdfSha256 => 32
+		}
+	}
+
+	/// Returns the encapsulated key length `Nenc` in bytes.
+	pub fun Nenc(self) -> I64 {
+		match self {
+			.DhkemX25519HkdfSha256 => 32
+		}
+	}
+
+	/// Returns the serialized public key length `Npk` in bytes.
+	pub fun Npk(self) -> I64 {
+		match self {
+			.DhkemX25519HkdfSha256 => 32
+		}
+	}
+
+	/// Returns the serialized private key length `Nsk` in bytes.
+	pub fun Nsk(self) -> I64 {
+		match self {
+			.DhkemX25519HkdfSha256 => 32
+		}
+	}
+}
+
+/// An X25519 KEM key pair (`privateKey`, `publicKey`).
+pub struct KeyPair {
+	pub privateKey: Array[U8, 32]
+	pub publicKey: Array[U8, 32]
+}
+
+def KeyPair {
+	/// Securely clears the private key bytes in memory.
+	pub fun Zeroize(var self) {
+		crypto.Zeroize(self.privateKey.AsSlice())
+	}
+}
+
+/// Result of KEM encapsulation containing the derived shared secret and serialized `enc`.
+pub struct EncapResult {
+	pub sharedSecret: Array[U8, 32]
+	pub enc: Array[U8, 32]
+}
+
+def EncapResult {
+	/// Securely clears the shared secret bytes in memory.
+	pub fun Zeroize(var self) {
+		crypto.Zeroize(self.sharedSecret.AsSlice())
+	}
+}
+
+fun KemSuiteId(kemId: KemId) -> Array[U8, 5] {
+	let id = kemId.Id()
+	[0x4bu8, 0x45u8, 0x4du8, ((id >> 8u16) & 0xffu16) as U8, (id & 0xffu16) as U8]
+}
+
+fun SliceToArray32(src: Slice[U8], label: String) -> Array[U8, 32] ! HpkeError {
+	if src.Len() != 32 {
+		return .Err(HpkeError.New(.InvalidKeyLength, label))
+	}
+	var out: Array[U8, 32] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		out[i] = src[i]
+		i += 1
+	}
+	.Ok(out)
+}
+
+fun ExtractAndExpand(dh: Array[U8, 32], kemContext: Slice[U8]) -> Array[U8, 32] ! HpkeError {
+	let suiteId = KemSuiteId(.DhkemX25519HkdfSha256)
+	let eaePrk = LabeledExtract(suiteId.AsSlice(), b"", b"eae_prk", dh.AsSlice())
+	let expanded = match LabeledExpand(suiteId.AsSlice(), eaePrk.AsSlice(), b"shared_secret", kemContext, 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			crypto.Zeroize(eaePrk.AsSlice())
+			return .Err(e)
+		}
+	}
+	crypto.Zeroize(eaePrk.AsSlice())
+	let out = try SliceToArray32(expanded.AsSlice(), "hpke: unexpected KEM shared secret length")
+	crypto.Zeroize(expanded.AsSlice())
+	.Ok(out)
+}
+
+/// Deterministically derives a `DHKEM(X25519, HKDF-SHA256)` key pair from `ikm` per RFC 9180 §7.1.3.
+pub fun DeriveKeyPair(ikm: Slice[U8]) -> KeyPair ! HpkeError {
+	let suiteId = KemSuiteId(.DhkemX25519HkdfSha256)
+	let dkpPrk = LabeledExtract(suiteId.AsSlice(), b"", b"dkp_prk", ikm)
+	let skList = match LabeledExpand(suiteId.AsSlice(), dkpPrk.AsSlice(), b"sk", b"", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			crypto.Zeroize(dkpPrk.AsSlice())
+			return .Err(e)
+		}
+	}
+	crypto.Zeroize(dkpPrk.AsSlice())
+	let sk = try SliceToArray32(skList.AsSlice(), "hpke: unexpected derived private key length")
+	crypto.Zeroize(skList.AsSlice())
+	let pk = crypto.X25519Basepoint(sk)
+	.Ok(KeyPair{ privateKey: sk; publicKey: pk })
+}
+
+/// Generates a fresh random `DHKEM(X25519, HKDF-SHA256)` key pair using the OS CSPRNG.
+pub fun GenerateKeyPair() -> KeyPair ! HpkeError {
+	let ikm = match rand.RandomBytes(32) {
+		.Ok(v) => v
+		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
+	}
+	let res = DeriveKeyPair(ikm.AsSlice())
+	crypto.Zeroize(ikm.AsSlice())
+	res
+}
+
+/// Derives the 32-byte X25519 public key from a 32-byte private key.
+pub fun PublicKeyFromPrivate(sk: Slice[U8]) -> Array[U8, 32] ! HpkeError {
+	let skArr = try SliceToArray32(sk, "hpke: X25519 private key must be 32 bytes")
+	.Ok(crypto.X25519Basepoint(skArr))
+}
+
+/// Deterministic `DHKEM(X25519, HKDF-SHA256)` encapsulation using caller-supplied ephemeral seed `ikmE`.
+pub fun EncapWithSeed(pkR: Slice[U8], ikmE: Slice[U8]) -> EncapResult ! HpkeError {
+	let pkRArr = try SliceToArray32(pkR, "hpke: recipient X25519 public key must be 32 bytes")
+	var kpE = try DeriveKeyPair(ikmE)
+	let dhRes = crypto.X25519(kpE.privateKey, pkRArr)
+	kpE.Zeroize()
+	let dh = match dhRes {
+		.Ok(v) => v
+		.Err(e) => return .Err(HpkeError.New(.InvalidPublicKey, e.message))
+	}
+	var kemContext: Array[U8, 64] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		kemContext[i] = kpE.publicKey[i]
+		kemContext[32 + i] = pkRArr[i]
+		i += 1
+	}
+	let ssRes = ExtractAndExpand(dh, kemContext.AsSlice())
+	crypto.Zeroize(dh.AsSlice())
+	let sharedSecret = try ssRes
+	.Ok(EncapResult{ sharedSecret: sharedSecret; enc: kpE.publicKey })
+}
+
+/// Randomized `DHKEM(X25519, HKDF-SHA256)` encapsulation using the OS CSPRNG.
+pub fun Encap(pkR: Slice[U8]) -> EncapResult ! HpkeError {
+	let ikmE = match rand.RandomBytes(32) {
+		.Ok(v) => v
+		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
+	}
+	let res = EncapWithSeed(pkR, ikmE.AsSlice())
+	crypto.Zeroize(ikmE.AsSlice())
+	res
+}
+
+/// `DHKEM(X25519, HKDF-SHA256)` decapsulation per RFC 9180 §4.1.
+pub fun Decap(enc: Slice[U8], skR: Slice[U8]) -> Array[U8, 32] ! HpkeError {
+	let encArr = try SliceToArray32(enc, "hpke: encapsulated key must be 32 bytes")
+	let skRArr = try SliceToArray32(skR, "hpke: recipient X25519 private key must be 32 bytes")
+	let dhRes = crypto.X25519(skRArr, encArr)
+	let pkRm = crypto.X25519Basepoint(skRArr)
+	crypto.Zeroize(skRArr.AsSlice())
+	let dh = match dhRes {
+		.Ok(v) => v
+		.Err(e) => return .Err(HpkeError.New(.InvalidPublicKey, e.message))
+	}
+	var kemContext: Array[U8, 64] = Array.Zero()
+	var i: I64 = 0
+	for i < 32 {
+		kemContext[i] = encArr[i]
+		kemContext[32 + i] = pkRm[i]
+		i += 1
+	}
+	let ssRes = ExtractAndExpand(dh, kemContext.AsSlice())
+	crypto.Zeroize(dh.AsSlice())
+	ssRes
+}

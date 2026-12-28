@@ -1,0 +1,490 @@
+//! Pure-Lin RFC 9180 Hybrid Public Key Encryption (HPKE).
+//!
+//! Supports `DHKEM(X25519, HKDF-SHA256)` (`0x0020`), `HKDF-SHA256` (`0x0001`),
+//! and `AES-128-GCM` (`0x0001`), `AES-256-GCM` (`0x0002`), and `ChaCha20Poly1305` (`0x0003`)
+//! in both `Base` (`0x00`) and `PSK` (`0x01`) modes.
+
+import std.crypto
+
+// 2^96 - 1: maximum sequence number bound for 12-byte (96-bit) AEAD nonces per RFC 9180 §5.2.
+const MAX_SEQ_96: U128 = 0xffffffffffffffffffffffffu128
+
+/// RFC 9180 HPKE mode of operation.
+pub enum Mode {
+	Base
+	Psk
+}
+
+def Mode {
+	/// Returns the 1-byte RFC 9180 mode identifier.
+	pub fun Id(self) -> U8 {
+		match self {
+			.Base => 0x00u8
+			.Psk => 0x01u8
+		}
+	}
+}
+
+/// Complete HPKE cipher suite selecting KEM, KDF, and AEAD algorithms.
+pub struct CipherSuite {
+	pub kem: KemId
+	pub kdf: KdfId
+	pub aead: AeadId
+}
+
+def CipherSuite {
+	/// Creates a custom `CipherSuite`.
+	pub fun New(kem: KemId, kdf: KdfId, aead: AeadId) -> CipherSuite {
+		CipherSuite{ kem: kem; kdf: kdf; aead: aead }
+	}
+
+	/// `DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-128-GCM`.
+	pub fun X25519HkdfSha256Aes128Gcm() -> CipherSuite {
+		CipherSuite{ kem: .DhkemX25519HkdfSha256; kdf: .HkdfSha256; aead: .Aes128Gcm }
+	}
+
+	/// `DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM`.
+	pub fun X25519HkdfSha256Aes256Gcm() -> CipherSuite {
+		CipherSuite{ kem: .DhkemX25519HkdfSha256; kdf: .HkdfSha256; aead: .Aes256Gcm }
+	}
+
+	/// `DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `ChaCha20Poly1305`.
+	pub fun X25519HkdfSha256ChaCha20Poly1305() -> CipherSuite {
+		CipherSuite{
+			kem: .DhkemX25519HkdfSha256
+			kdf: .HkdfSha256
+			aead: .ChaCha20Poly1305
+		}
+	}
+
+	/// Encodes the 10-byte HPKE `suite_id` per RFC 9180 §5.1.
+	pub fun SuiteId(self) -> Array[U8, 10] {
+		let kemId = self.kem.Id()
+		let kdfId = self.kdf.Id()
+		let aeadId = self.aead.Id()
+		[
+			0x48u8,
+			0x50u8,
+			0x4bu8,
+			0x45u8,
+			((kemId >> 8u16) & 0xffu16) as U8,
+			(kemId & 0xffu16) as U8,
+			((kdfId >> 8u16) & 0xffu16) as U8,
+			(kdfId & 0xffu16) as U8,
+			((aeadId >> 8u16) & 0xffu16) as U8,
+			(aeadId & 0xffu16) as U8
+		]
+	}
+}
+
+struct KeyScheduleMaterial {
+	cipher: AeadCipher
+	baseNonce: Array[U8, 12]
+	exporterSecret: Array[U8, 32]
+	suiteId: Array[U8, 10]
+}
+
+fun VerifyPskInputs(mode: Mode, psk: Slice[U8], pskId: Slice[U8]) -> Unit ! HpkeError {
+	let gotPsk = psk.Len() > 0
+	let gotPskId = pskId.Len() > 0
+	if gotPsk != gotPskId {
+		return .Err(HpkeError.New(.InvalidPsk, "hpke: inconsistent PSK and PSK ID inputs"))
+	}
+	if gotPsk && mode == .Base {
+		return .Err(HpkeError.New(.InvalidPsk, "hpke: PSK input is not allowed in Base mode"))
+	}
+	if !gotPsk && mode == .Psk {
+		return .Err(HpkeError.New(.InvalidPsk, "hpke: PSK and PSK ID are required in PSK mode"))
+	}
+	.Ok(.())
+}
+
+fun RunKeySchedule(
+	suite: CipherSuite,
+	mode: Mode,
+	sharedSecret: Slice[U8],
+	info: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8]
+) -> KeyScheduleMaterial ! HpkeError {
+	try VerifyPskInputs(mode, psk, pskId)
+	let suiteId = suite.SuiteId()
+
+	let pskIdHash = LabeledExtract(suiteId.AsSlice(), b"", b"psk_id_hash", pskId)
+	let infoHash = LabeledExtract(suiteId.AsSlice(), b"", b"info_hash", info)
+
+	var ksCtx: Array[U8, 65] = Array.Zero()
+	ksCtx[0] = mode.Id()
+	var i: I64 = 0
+	for i < 32 {
+		ksCtx[1 + i] = pskIdHash[i]
+		ksCtx[33 + i] = infoHash[i]
+		i += 1
+	}
+
+	let secret = LabeledExtract(suiteId.AsSlice(), sharedSecret, b"secret", psk)
+
+	let keyList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"key", ksCtx.AsSlice(), suite.aead.Nk()) {
+		.Ok(v) => v
+		.Err(e) => {
+			crypto.Zeroize(secret.AsSlice())
+			return .Err(e)
+		}
+	}
+	let nonceList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"base_nonce", ksCtx.AsSlice(), suite.aead.Nn()) {
+		.Ok(v) => v
+		.Err(e) => {
+			crypto.Zeroize(secret.AsSlice())
+			crypto.Zeroize(keyList.AsSlice())
+			return .Err(e)
+		}
+	}
+	let expList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"exp", ksCtx.AsSlice(), suite.kdf.Nh()) {
+		.Ok(v) => v
+		.Err(e) => {
+			crypto.Zeroize(secret.AsSlice())
+			crypto.Zeroize(keyList.AsSlice())
+			crypto.Zeroize(nonceList.AsSlice())
+			return .Err(e)
+		}
+	}
+	crypto.Zeroize(secret.AsSlice())
+
+	let cipherRes = AeadCipher.New(suite.aead, keyList.AsSlice())
+	crypto.Zeroize(keyList.AsSlice())
+	let cipher = match cipherRes {
+		.Ok(c) => c
+		.Err(e) => {
+			crypto.Zeroize(nonceList.AsSlice())
+			crypto.Zeroize(expList.AsSlice())
+			return .Err(e)
+		}
+	}
+
+	var baseNonce: Array[U8, 12] = Array.Zero()
+	i = 0
+	for i < 12 {
+		baseNonce[i] = nonceList[i]
+		i += 1
+	}
+	crypto.Zeroize(nonceList.AsSlice())
+
+	var exporterSecret: Array[U8, 32] = Array.Zero()
+	i = 0
+	for i < 32 {
+		exporterSecret[i] = expList[i]
+		i += 1
+	}
+	crypto.Zeroize(expList.AsSlice())
+
+	.Ok(KeyScheduleMaterial{
+		cipher: cipher
+		baseNonce: baseNonce
+		exporterSecret: exporterSecret
+		suiteId: suiteId
+	})
+}
+
+/// Computes `base_nonce XOR I2OSP(seq, 12)` per RFC 9180 §5.2.
+fun ComputeNonce(baseNonce: Array[U8, 12], seq: U128) -> Array[U8, 12] {
+	var nonce = baseNonce
+	var i: I64 = 0
+	for i < 12 {
+		let shift = ((11 - i) * 8) as U128
+		nonce[i] ^= ((seq >> shift) & 0xffu128) as U8
+		i += 1
+	}
+	nonce
+}
+
+/// Sender encryption context for sequential RFC 9180 HPKE `Seal` and `Export` operations.
+pub struct SenderContext {
+	cipher: AeadCipher
+	baseNonce: Array[U8, 12]
+	exporterSecret: Array[U8, 32]
+	suiteId: Array[U8, 10]
+	seq: U128
+	maxSeq: U128
+}
+
+def SenderContext {
+	fun FromMaterial(mat: KeyScheduleMaterial) -> SenderContext {
+		SenderContext{
+			cipher: mat.cipher
+			baseNonce: mat.baseNonce
+			exporterSecret: mat.exporterSecret
+			suiteId: mat.suiteId
+			seq: 0u128
+			maxSeq: MAX_SEQ_96
+		}
+	}
+
+	/// Returns the current sequence number.
+	pub fun Sequence(self) -> U128 {
+		self.seq
+	}
+
+	/// Returns the 12-byte derived `base_nonce`.
+	pub fun BaseNonce(self) -> Array[U8, 12] {
+		self.baseNonce
+	}
+
+	/// Returns the 32-byte derived `exporter_secret`.
+	pub fun ExporterSecret(self) -> Array[U8, 32] {
+		self.exporterSecret
+	}
+
+	/// Encrypts `pt` with associated data `aad` using the next sequence-XORed nonce.
+	/// Rejects encryption with `HpkeErrorKind.MessageLimitReached` if the sequence number has reached its limit.
+	pub fun Seal(var self, aad: Slice[U8], pt: Slice[U8]) -> List[U8] ! HpkeError {
+		if self.seq >= self.maxSeq {
+			return .Err(HpkeError.New(.MessageLimitReached, "hpke: sender message sequence limit reached"))
+		}
+		let nonce = ComputeNonce(self.baseNonce, self.seq)
+		let ct = try self.cipher.Seal(nonce.AsSlice(), aad, pt)
+		self.seq += 1u128
+		.Ok(ct)
+	}
+
+	/// Exports a secret of `length` bytes bound to `exporterContext` per RFC 9180 §5.3.
+	pub fun Export(self, exporterContext: Slice[U8], length: I64) -> List[U8] ! HpkeError {
+		LabeledExpand(self.suiteId.AsSlice(), self.exporterSecret.AsSlice(), b"sec", exporterContext, length)
+	}
+
+	/// Securely clears key schedule secrets held by this context.
+	pub fun Zeroize(var self) {
+		self.cipher = self.cipher.Zeroized()
+		crypto.Zeroize(self.baseNonce.AsSlice())
+		crypto.Zeroize(self.exporterSecret.AsSlice())
+		self.seq = self.maxSeq
+	}
+}
+
+/// Receiver decryption context for sequential RFC 9180 HPKE `Open` and `Export` operations.
+pub struct ReceiverContext {
+	cipher: AeadCipher
+	baseNonce: Array[U8, 12]
+	exporterSecret: Array[U8, 32]
+	suiteId: Array[U8, 10]
+	seq: U128
+	maxSeq: U128
+}
+
+def ReceiverContext {
+	fun FromMaterial(mat: KeyScheduleMaterial) -> ReceiverContext {
+		ReceiverContext{
+			cipher: mat.cipher
+			baseNonce: mat.baseNonce
+			exporterSecret: mat.exporterSecret
+			suiteId: mat.suiteId
+			seq: 0u128
+			maxSeq: MAX_SEQ_96
+		}
+	}
+
+	/// Returns the current sequence number.
+	pub fun Sequence(self) -> U128 {
+		self.seq
+	}
+
+	/// Returns the 12-byte derived `base_nonce`.
+	pub fun BaseNonce(self) -> Array[U8, 12] {
+		self.baseNonce
+	}
+
+	/// Returns the 32-byte derived `exporter_secret`.
+	pub fun ExporterSecret(self) -> Array[U8, 32] {
+		self.exporterSecret
+	}
+
+	/// Authenticates and decrypts `ct` with associated data `aad` using the next sequence-XORed nonce.
+	/// On authentication failure, `seq` is NOT incremented per RFC 9180 §5.2.
+	/// Rejects decryption with `HpkeErrorKind.MessageLimitReached` if the sequence number has reached its limit.
+	pub fun Open(var self, aad: Slice[U8], ct: Slice[U8]) -> List[U8] ! HpkeError {
+		if self.seq >= self.maxSeq {
+			return .Err(HpkeError.New(.MessageLimitReached, "hpke: receiver message sequence limit reached"))
+		}
+		let nonce = ComputeNonce(self.baseNonce, self.seq)
+		let pt = try self.cipher.Open(nonce.AsSlice(), aad, ct)
+		self.seq += 1u128
+		.Ok(pt)
+	}
+
+	/// Exports a secret of `length` bytes bound to `exporterContext` per RFC 9180 §5.3.
+	pub fun Export(self, exporterContext: Slice[U8], length: I64) -> List[U8] ! HpkeError {
+		LabeledExpand(self.suiteId.AsSlice(), self.exporterSecret.AsSlice(), b"sec", exporterContext, length)
+	}
+
+	/// Securely clears key schedule secrets held by this context.
+	pub fun Zeroize(var self) {
+		self.cipher = self.cipher.Zeroized()
+		crypto.Zeroize(self.baseNonce.AsSlice())
+		crypto.Zeroize(self.exporterSecret.AsSlice())
+		self.seq = self.maxSeq
+	}
+}
+
+/// Result of sender setup containing the 32-byte encapsulated key `enc` and initialized `SenderContext`.
+pub struct SenderSetupResult {
+	pub enc: Array[U8, 32]
+	pub context: SenderContext
+}
+
+/// Output of single-shot HPKE sealing containing the 32-byte `enc` and ciphertext (including AEAD tag).
+pub struct SealedMessage {
+	pub enc: Array[U8, 32]
+	pub ciphertext: List[U8]
+}
+
+/// Deterministic `SetupBaseS` using caller-supplied ephemeral seed `ikmE` (for KATs and reproducible tests).
+pub fun SetupBaseSenderWithSeed(
+	suite: CipherSuite,
+	pkR: Slice[U8],
+	info: Slice[U8],
+	ikmE: Slice[U8]
+) -> SenderSetupResult ! HpkeError {
+	var encap = try EncapWithSeed(pkR, ikmE)
+	let matRes = RunKeySchedule(suite, .Base, encap.sharedSecret.AsSlice(), info, b"", b"")
+	encap.Zeroize()
+	let mat = try matRes
+	.Ok(SenderSetupResult{ enc: encap.enc; context: SenderContext.FromMaterial(mat) })
+}
+
+/// Sets up a Base-mode HPKE sender context (`SetupBaseS`) per RFC 9180 §5.1.1.
+pub fun SetupBaseSender(suite: CipherSuite, pkR: Slice[U8], info: Slice[U8]) -> SenderSetupResult ! HpkeError {
+	var encap = try Encap(pkR)
+	let matRes = RunKeySchedule(suite, .Base, encap.sharedSecret.AsSlice(), info, b"", b"")
+	encap.Zeroize()
+	let mat = try matRes
+	.Ok(SenderSetupResult{ enc: encap.enc; context: SenderContext.FromMaterial(mat) })
+}
+
+/// Sets up a Base-mode HPKE receiver context (`SetupBaseR`) per RFC 9180 §5.1.1.
+pub fun SetupBaseReceiver(
+	suite: CipherSuite,
+	enc: Slice[U8],
+	skR: Slice[U8],
+	info: Slice[U8]
+) -> ReceiverContext ! HpkeError {
+	let sharedSecret = try Decap(enc, skR)
+	let matRes = RunKeySchedule(suite, .Base, sharedSecret.AsSlice(), info, b"", b"")
+	crypto.Zeroize(sharedSecret.AsSlice())
+	let mat = try matRes
+	.Ok(ReceiverContext.FromMaterial(mat))
+}
+
+/// Deterministic `SetupPSKS` using caller-supplied ephemeral seed `ikmE` (for KATs and reproducible tests).
+pub fun SetupPskSenderWithSeed(
+	suite: CipherSuite,
+	pkR: Slice[U8],
+	info: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8],
+	ikmE: Slice[U8]
+) -> SenderSetupResult ! HpkeError {
+	try VerifyPskInputs(.Psk, psk, pskId)
+	var encap = try EncapWithSeed(pkR, ikmE)
+	let matRes = RunKeySchedule(suite, .Psk, encap.sharedSecret.AsSlice(), info, psk, pskId)
+	encap.Zeroize()
+	let mat = try matRes
+	.Ok(SenderSetupResult{ enc: encap.enc; context: SenderContext.FromMaterial(mat) })
+}
+
+/// Sets up a PSK-mode HPKE sender context (`SetupPSKS`) per RFC 9180 §5.1.2.
+pub fun SetupPskSender(
+	suite: CipherSuite,
+	pkR: Slice[U8],
+	info: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8]
+) -> SenderSetupResult ! HpkeError {
+	try VerifyPskInputs(.Psk, psk, pskId)
+	var encap = try Encap(pkR)
+	let matRes = RunKeySchedule(suite, .Psk, encap.sharedSecret.AsSlice(), info, psk, pskId)
+	encap.Zeroize()
+	let mat = try matRes
+	.Ok(SenderSetupResult{ enc: encap.enc; context: SenderContext.FromMaterial(mat) })
+}
+
+/// Sets up a PSK-mode HPKE receiver context (`SetupPSKR`) per RFC 9180 §5.1.2.
+pub fun SetupPskReceiver(
+	suite: CipherSuite,
+	enc: Slice[U8],
+	skR: Slice[U8],
+	info: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8]
+) -> ReceiverContext ! HpkeError {
+	try VerifyPskInputs(.Psk, psk, pskId)
+	let sharedSecret = try Decap(enc, skR)
+	let matRes = RunKeySchedule(suite, .Psk, sharedSecret.AsSlice(), info, psk, pskId)
+	crypto.Zeroize(sharedSecret.AsSlice())
+	let mat = try matRes
+	.Ok(ReceiverContext.FromMaterial(mat))
+}
+
+/// Single-shot Base-mode encryption (`SealBase`) per RFC 9180 §6.1.
+pub fun SealBase(
+	suite: CipherSuite,
+	pkR: Slice[U8],
+	info: Slice[U8],
+	aad: Slice[U8],
+	pt: Slice[U8]
+) -> SealedMessage ! HpkeError {
+	let setup = try SetupBaseSender(suite, pkR, info)
+	var ctx = setup.context
+	let ctRes = ctx.Seal(aad, pt)
+	ctx.Zeroize()
+	let ct = try ctRes
+	.Ok(SealedMessage{ enc: setup.enc; ciphertext: ct })
+}
+
+/// Single-shot Base-mode decryption (`OpenBase`) per RFC 9180 §6.1.
+pub fun OpenBase(
+	suite: CipherSuite,
+	enc: Slice[U8],
+	skR: Slice[U8],
+	info: Slice[U8],
+	aad: Slice[U8],
+	ct: Slice[U8]
+) -> List[U8] ! HpkeError {
+	var ctx = try SetupBaseReceiver(suite, enc, skR, info)
+	let ptRes = ctx.Open(aad, ct)
+	ctx.Zeroize()
+	ptRes
+}
+
+/// Single-shot PSK-mode encryption (`SealPSK`) per RFC 9180 §6.2.
+pub fun SealPsk(
+	suite: CipherSuite,
+	pkR: Slice[U8],
+	info: Slice[U8],
+	aad: Slice[U8],
+	pt: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8]
+) -> SealedMessage ! HpkeError {
+	let setup = try SetupPskSender(suite, pkR, info, psk, pskId)
+	var ctx = setup.context
+	let ctRes = ctx.Seal(aad, pt)
+	ctx.Zeroize()
+	let ct = try ctRes
+	.Ok(SealedMessage{ enc: setup.enc; ciphertext: ct })
+}
+
+/// Single-shot PSK-mode decryption (`OpenPSK`) per RFC 9180 §6.2.
+pub fun OpenPsk(
+	suite: CipherSuite,
+	enc: Slice[U8],
+	skR: Slice[U8],
+	info: Slice[U8],
+	aad: Slice[U8],
+	ct: Slice[U8],
+	psk: Slice[U8],
+	pskId: Slice[U8]
+) -> List[U8] ! HpkeError {
+	var ctx = try SetupPskReceiver(suite, enc, skR, info, psk, pskId)
+	let ptRes = ctx.Open(aad, ct)
+	ctx.Zeroize()
+	ptRes
+}

@@ -1,0 +1,32 @@
+//! Error types for RFC 9180 HPKE operations.
+
+/// Categorized error kinds returned by HPKE operations.
+pub enum HpkeErrorKind {
+	InvalidKeyLength
+	InvalidPublicKey
+	InvalidPsk
+	InvalidOutputLength
+	AuthenticationFailed
+	MessageLimitReached
+	RngFailed
+	InternalError
+}
+
+/// Error returned by RFC 9180 HPKE operations.
+pub struct HpkeError {
+	pub kind: HpkeErrorKind
+	pub message: String
+}
+
+def HpkeError {
+	/// Constructs a new `HpkeError` with the given `kind` and human-readable `message`.
+	pub fun New(kind: HpkeErrorKind, message: String) -> HpkeError {
+		HpkeError{ kind: kind; message: message }
+	}
+}
+
+def HpkeError: ToString {
+	pub fun ToString(self) -> String {
+		self.message
+	}
+}

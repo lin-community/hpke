@@ -1,0 +1,64 @@
+//! RFC 9180 §4 & §7.2 Key Derivation Functions (`HKDF-SHA256`, KDF ID `0x0001`).
+
+import std.crypto
+
+const HPKE_VERSION_LABEL: Slice[U8] = b"HPKE-v1"
+
+/// RFC 9180 KDF algorithm identifier.
+pub enum KdfId {
+	HkdfSha256
+}
+
+def KdfId {
+	/// Returns the 2-byte big-endian RFC 9180 numeric KDF identifier.
+	pub fun Id(self) -> U16 {
+		match self {
+			.HkdfSha256 => 0x0001u16
+		}
+	}
+
+	/// Returns the hash output length `Nh` in bytes.
+	pub fun Nh(self) -> I64 {
+		match self {
+			.HkdfSha256 => 32
+		}
+	}
+}
+
+/// Computes `LabeledExtract(salt, label, ikm)` per RFC 9180 §4 using HKDF-SHA256.
+pub fun LabeledExtract(suiteId: Slice[U8], salt: Slice[U8], label: Slice[U8], ikm: Slice[U8]) -> Array[U8, 32] {
+	let labeledIkm = List[U8].WithCapacity(HPKE_VERSION_LABEL.Len() + suiteId.Len() + label.Len() + ikm.Len())
+	labeledIkm.AppendSlice(HPKE_VERSION_LABEL)
+	labeledIkm.AppendSlice(suiteId)
+	labeledIkm.AppendSlice(label)
+	labeledIkm.AppendSlice(ikm)
+	let prk = crypto.HkdfExtractSha256(salt, labeledIkm.AsSlice())
+	crypto.Zeroize(labeledIkm.AsSlice())
+	prk
+}
+
+/// Computes `LabeledExpand(prk, label, info, L)` per RFC 9180 §4 using HKDF-SHA256.
+pub fun LabeledExpand(
+	suiteId: Slice[U8],
+	prk: Slice[U8],
+	label: Slice[U8],
+	info: Slice[U8],
+	length: I64
+) -> List[U8] ! HpkeError {
+	if length < 0 || length > 255 * 32 {
+		return .Err(HpkeError.New(.InvalidOutputLength, "hpke: LabeledExpand length must be in 0..=8160"))
+	}
+	let labeledInfo = List[U8].WithCapacity(2 + HPKE_VERSION_LABEL.Len() + suiteId.Len() + label.Len() + info.Len())
+	labeledInfo.Push(((length >> 8) & 0xff) as U8)
+	labeledInfo.Push((length & 0xff) as U8)
+	labeledInfo.AppendSlice(HPKE_VERSION_LABEL)
+	labeledInfo.AppendSlice(suiteId)
+	labeledInfo.AppendSlice(label)
+	labeledInfo.AppendSlice(info)
+	let res = crypto.HkdfExpandSha256(prk, labeledInfo.AsSlice(), length)
+	crypto.Zeroize(labeledInfo.AsSlice())
+	match res {
+		.Ok(out) => .Ok(out)
+		.Err(e) => .Err(HpkeError.New(.InvalidOutputLength, e.message))
+	}
+}

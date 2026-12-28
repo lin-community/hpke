@@ -1,0 +1,908 @@
+//! RFC 9180 HPKE test suite including official Appendix A.1 and A.2 KAT vectors.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.encoding
+import std.testing
+
+fun HexDecodeMust(hexStr: String) -> List[U8] {
+	match encoding.HexDecode(hexStr) {
+		.Ok(bs) => bs
+		.Err(_) => []
+	}
+}
+
+fun HexOf(data: Slice[U8]) -> String {
+	encoding.HexEncode(data)
+}
+
+@Test
+fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
+	// RFC 9180 Appendix A.1.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM (Base mode)
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let info = HexDecodeMust("4f6465206f6e2061204772656369616e2055726e")
+	let ikmE = HexDecodeMust("7268600d403fce431561aef583ee1613527cff655c1343f29812e66706df3234")
+	let ikmR = HexDecodeMust("6db9df30aa07dd42ee5e8181afdb977e538f5e1fec8a06223f33f7013e525037")
+
+	let kpE = match DeriveKeyPair(ikmE.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmE) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpE.privateKey.AsSlice()), "52c4a758a802cd8b936eceea314432798d5baf2d7e9235dc084ab1b9cfa2f736")
+	t.Equal(HexOf(kpE.publicKey.AsSlice()), "37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431")
+
+	let kpR = match DeriveKeyPair(ikmR.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmR) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpR.privateKey.AsSlice()), "4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8")
+	t.Equal(HexOf(kpR.publicKey.AsSlice()), "3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d")
+
+	// Verify KEM Encap / Decap shared_secret
+	let encap = match EncapWithSeed(kpR.publicKey.AsSlice(), ikmE.AsSlice()) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("EncapWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(encap.enc.AsSlice()), "37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431")
+	t.Equal(HexOf(encap.sharedSecret.AsSlice()), "fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc")
+
+	let decapSs = match Decap(encap.enc.AsSlice(), kpR.privateKey.AsSlice()) {
+		.Ok(ss) => ss
+		.Err(e) => {
+			t.Fail("Decap failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(decapSs.AsSlice()), "fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc")
+
+	// Verify SetupBaseSenderWithSeed & SetupBaseReceiver key schedule outputs
+	let setup = match SetupBaseSenderWithSeed(suite, kpR.publicKey.AsSlice(), info.AsSlice(), ikmE.AsSlice()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupBaseSenderWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	t.Equal(HexOf(setup.enc.AsSlice()), "37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431")
+	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "56d890e5accaaf011cff4b7d")
+	t.Equal(
+		HexOf(sender.ExporterSecret().AsSlice()),
+		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8"
+	)
+
+	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), info.AsSlice()) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupBaseReceiver failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(receiver.BaseNonce().AsSlice()), "56d890e5accaaf011cff4b7d")
+	t.Equal(
+		HexOf(receiver.ExporterSecret().AsSlice()),
+		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8"
+	)
+
+	// A.1.1.1 Encryptions: seq 0, 1, 2, 4, 255, 256
+	let pt = HexDecodeMust("4265617574792069732074727574682c20747275746820626561757479")
+
+	// seq 0
+	let aad0 = HexDecodeMust("436f756e742d30")
+	let ct0 = match sender.Seal(aad0.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 0 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct0.AsSlice()),
+		"f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a"
+	)
+	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 0 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open0.AsSlice()), HexOf(pt.AsSlice()))
+
+	// seq 1
+	let aad1 = HexDecodeMust("436f756e742d31")
+	let ct1 = match sender.Seal(aad1.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 1 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct1.AsSlice()),
+		"af2d7e9ac9ae7e270f46ba1f975be53c09f8d875bdc8535458c2494e8a6eab251c03d0c22a56b8ca42c2063b84"
+	)
+	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 1 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open1.AsSlice()), HexOf(pt.AsSlice()))
+
+	// seq 2
+	let aad2 = HexDecodeMust("436f756e742d32")
+	let ct2 = match sender.Seal(aad2.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 2 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct2.AsSlice()),
+		"498dfcabd92e8acedc281e85af1cb4e3e31c7dc394a1ca20e173cb72516491588d96a19ad4a683518973dcc180"
+	)
+	let open2 = match receiver.Open(aad2.AsSlice(), ct2.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 2 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open2.AsSlice()), HexOf(pt.AsSlice()))
+
+	// Advance seq to 4 (skip seq 3) and verify seq 4, 255, 256 vectors (tests multi-byte XOR nonce)
+	sender.seq = 4u128
+	receiver.seq = 4u128
+	let aad4 = HexDecodeMust("436f756e742d34")
+	let ct4 = match sender.Seal(aad4.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 4 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct4.AsSlice()),
+		"583bd32bc67a5994bb8ceaca813d369bca7b2a42408cddef5e22f880b631215a09fc0012bc69fccaa251c0246d"
+	)
+	let open4 = match receiver.Open(aad4.AsSlice(), ct4.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 4 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open4.AsSlice()), HexOf(pt.AsSlice()))
+
+	sender.seq = 255u128
+	receiver.seq = 255u128
+	let aad255 = HexDecodeMust("436f756e742d323535")
+	let ct255 = match sender.Seal(aad255.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 255 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct255.AsSlice()),
+		"7175db9717964058640a3a11fb9007941a5d1757fda1a6935c805c21af32505bf106deefec4a49ac38d71c9e0a"
+	)
+	let open255 = match receiver.Open(aad255.AsSlice(), ct255.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 255 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open255.AsSlice()), HexOf(pt.AsSlice()))
+
+	// seq 256 (naturally incremented from 255)
+	t.Assert(sender.Sequence() == 256u128, "sender seq should be 256")
+	t.Assert(receiver.Sequence() == 256u128, "receiver seq should be 256")
+	let aad256 = HexDecodeMust("436f756e742d323536")
+	let ct256 = match sender.Seal(aad256.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("seq 256 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct256.AsSlice()),
+		"957f9800542b0b8891badb026d79cc54597cb2d225b54c00c5238c25d05c30e3fbeda97d2e0e1aba483a2df9f2"
+	)
+	let open256 = match receiver.Open(aad256.AsSlice(), ct256.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("seq 256 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open256.AsSlice()), HexOf(pt.AsSlice()))
+
+	// A.1.1.2 Exported Values
+	let expEmpty = match sender.Export(b"", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("Export empty failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expEmpty.AsSlice()), "3853fe2b4035195a573ffc53856e77058e15d9ea064de3e59f4961d0095250ee")
+
+	let exp00 = match receiver.Export(HexDecodeMust("00").AsSlice(), 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("Export 00 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(exp00.AsSlice()), "2e8f0b54673c7029649d4eb9d5e33bf1872cf76d623ff164ac185da9e88c21a5")
+
+	let expCtx = match sender.Export(b"TestContext", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("Export TestContext failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expCtx.AsSlice()), "e9e43065102c3836401bed8c3c3c75ae46be1639869391d62c61f1ec7af54931")
+}
+
+@Test
+fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
+	// RFC 9180 Appendix A.1.2: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM (PSK mode)
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let info = HexDecodeMust("4f6465206f6e2061204772656369616e2055726e")
+	let ikmE = HexDecodeMust("78628c354e46f3e169bd231be7b2ff1c77aa302460a26dbfa15515684c00130b")
+	let ikmR = HexDecodeMust("d4a09d09f575fef425905d2ab396c1449141463f698f8efdb7accfaff8995098")
+	let psk = HexDecodeMust("0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")
+	let pskId = HexDecodeMust("456e6e796e20447572696e206172616e204d6f726961")
+
+	let kpR = match DeriveKeyPair(ikmR.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmR) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpR.privateKey.AsSlice()), "c5eb01eb457fe6c6f57577c5413b931550a162c71a03ac8d196babbd4e5ce0fd")
+	t.Equal(HexOf(kpR.publicKey.AsSlice()), "9fed7e8c17387560e92cc6462a68049657246a09bfa8ade7aefe589672016366")
+
+	let setup = match SetupPskSenderWithSeed(
+		suite,
+		kpR.publicKey.AsSlice(),
+		info.AsSlice(),
+		psk.AsSlice(),
+		pskId.AsSlice(),
+		ikmE.AsSlice()
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupPskSenderWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	t.Equal(HexOf(setup.enc.AsSlice()), "0ad0950d9fb9588e59690b74f1237ecdf1d775cd60be2eca57af5a4b0471c91b")
+	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "9518635eba129d5ce0914555")
+	t.Equal(
+		HexOf(sender.ExporterSecret().AsSlice()),
+		"3d76025dbbedc49448ec3f9080a1abab6b06e91c0b11ad23c912f043a0ee7655"
+	)
+
+	var receiver = match SetupPskReceiver(
+		suite,
+		setup.enc.AsSlice(),
+		kpR.privateKey.AsSlice(),
+		info.AsSlice(),
+		psk.AsSlice(),
+		pskId.AsSlice()
+	) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupPskReceiver failed: " + e.ToString())
+			return
+		}
+	}
+
+	let pt = HexDecodeMust("4265617574792069732074727574682c20747275746820626561757479")
+	let aad0 = HexDecodeMust("436f756e742d30")
+	let ct0 = match sender.Seal(aad0.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("PSK seq 0 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct0.AsSlice()),
+		"e52c6fed7f758d0cf7145689f21bc1be6ec9ea097fef4e959440012f4feb73fb611b946199e681f4cfc34db8ea"
+	)
+	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("PSK seq 0 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open0.AsSlice()), HexOf(pt.AsSlice()))
+
+	let aad1 = HexDecodeMust("436f756e742d31")
+	let ct1 = match sender.Seal(aad1.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("PSK seq 1 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct1.AsSlice()),
+		"49f3b19b28a9ea9f43e8c71204c00d4a490ee7f61387b6719db765e948123b45b61633ef059ba22cd62437c8ba"
+	)
+	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("PSK seq 1 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open1.AsSlice()), HexOf(pt.AsSlice()))
+
+	let expCtx = match sender.Export(b"TestContext", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("PSK Export failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expCtx.AsSlice()), "8aff52b45a1be3a734bc7a41e20b4e055ad4c4d22104b0c20285a7c4302401cd")
+}
+
+@Test
+fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
+	// RFC 9180 Appendix A.2.1: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305 (Base mode)
+	let suite = CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+	let info = HexDecodeMust("4f6465206f6e2061204772656369616e2055726e")
+	let ikmE = HexDecodeMust("909a9b35d3dc4713a5e72a4da274b55d3d3821a37e5d099e74a647db583a904b")
+	let ikmR = HexDecodeMust("1ac01f181fdf9f352797655161c58b75c656a6cc2716dcb66372da835542e1df")
+
+	let kpE = match DeriveKeyPair(ikmE.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmE) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpE.privateKey.AsSlice()), "f4ec9b33b792c372c1d2c2063507b684ef925b8c75a42dbcbf57d63ccd381600")
+	t.Equal(HexOf(kpE.publicKey.AsSlice()), "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a")
+
+	let kpR = match DeriveKeyPair(ikmR.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmR) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpR.privateKey.AsSlice()), "8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb")
+	t.Equal(HexOf(kpR.publicKey.AsSlice()), "4310ee97d88cc1f088a5576c77ab0cf5c3ac797f3d95139c6c84b5429c59662a")
+
+	let encap = match EncapWithSeed(kpR.publicKey.AsSlice(), ikmE.AsSlice()) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("EncapWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(encap.enc.AsSlice()), "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a")
+	t.Equal(HexOf(encap.sharedSecret.AsSlice()), "0bbe78490412b4bbea4812666f7916932b828bba79942424abb65244930d69a7")
+
+	let setup = match SetupBaseSenderWithSeed(suite, kpR.publicKey.AsSlice(), info.AsSlice(), ikmE.AsSlice()) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupBaseSenderWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	t.Equal(HexOf(setup.enc.AsSlice()), "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a")
+	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "5c4d98150661b848853b547f")
+	t.Equal(
+		HexOf(sender.ExporterSecret().AsSlice()),
+		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922"
+	)
+
+	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), info.AsSlice()) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupBaseReceiver failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(receiver.BaseNonce().AsSlice()), "5c4d98150661b848853b547f")
+	t.Equal(
+		HexOf(receiver.ExporterSecret().AsSlice()),
+		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922"
+	)
+
+	// A.2.1.1 Encryptions: seq 0, 1, 2, 4, 255, 256
+	let pt = HexDecodeMust("4265617574792069732074727574682c20747275746820626561757479")
+
+	let aad0 = HexDecodeMust("436f756e742d30")
+	let ct0 = match sender.Seal(aad0.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.1 seq 0 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct0.AsSlice()),
+		"1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28"
+	)
+	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.1 seq 0 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open0.AsSlice()), HexOf(pt.AsSlice()))
+
+	let aad1 = HexDecodeMust("436f756e742d31")
+	let ct1 = match sender.Seal(aad1.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.1 seq 1 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct1.AsSlice()),
+		"6b53c051e4199c518de79594e1c4ab18b96f081549d45ce015be002090bb119e85285337cc95ba5f59992dc98c"
+	)
+	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.1 seq 1 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open1.AsSlice()), HexOf(pt.AsSlice()))
+
+	let aad2 = HexDecodeMust("436f756e742d32")
+	let ct2 = match sender.Seal(aad2.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.1 seq 2 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct2.AsSlice()),
+		"71146bd6795ccc9c49ce25dda112a48f202ad220559502cef1f34271e0cb4b02b4f10ecac6f48c32f878fae86b"
+	)
+	let open2 = match receiver.Open(aad2.AsSlice(), ct2.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.1 seq 2 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open2.AsSlice()), HexOf(pt.AsSlice()))
+
+	sender.seq = 255u128
+	receiver.seq = 255u128
+	let aad255 = HexDecodeMust("436f756e742d323535")
+	let ct255 = match sender.Seal(aad255.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.1 seq 255 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct255.AsSlice()),
+		"18ab939d63ddec9f6ac2b60d61d36a7375d2070c9b683861110757062c52b8880a5f6b3936da9cd6c23ef2a95c"
+	)
+	let open255 = match receiver.Open(aad255.AsSlice(), ct255.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.1 seq 255 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open255.AsSlice()), HexOf(pt.AsSlice()))
+
+	let aad256 = HexDecodeMust("436f756e742d323536")
+	let ct256 = match sender.Seal(aad256.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.1 seq 256 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct256.AsSlice()),
+		"7a4a13e9ef23978e2c520fd4d2e757514ae160cd0cd05e556ef692370ca53076214c0c40d4c728d6ed9e727a5b"
+	)
+	let open256 = match receiver.Open(aad256.AsSlice(), ct256.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.1 seq 256 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open256.AsSlice()), HexOf(pt.AsSlice()))
+
+	// A.2.1.2 Exported Values
+	let expEmpty = match sender.Export(b"", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("A.2.1 Export empty failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expEmpty.AsSlice()), "4bbd6243b8bb54cec311fac9df81841b6fd61f56538a775e7c80a9f40160606e")
+
+	let exp00 = match receiver.Export(HexDecodeMust("00").AsSlice(), 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("A.2.1 Export 00 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(exp00.AsSlice()), "8c1df14732580e5501b00f82b10a1647b40713191b7c1240ac80e2b68808ba69")
+
+	let expCtx = match sender.Export(b"TestContext", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("A.2.1 Export TestContext failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expCtx.AsSlice()), "5acb09211139c43b3090489a9da433e8a30ee7188ba8b0a9a1ccf0c229283e53")
+}
+
+@Test
+fun TestRfc9180AppendixA2PskChaCha20Poly1305(t: ^testing.Test) {
+	// RFC 9180 Appendix A.2.2: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305 (PSK mode)
+	let suite = CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+	let info = HexDecodeMust("4f6465206f6e2061204772656369616e2055726e")
+	let ikmE = HexDecodeMust("35706a0b09fb26fb45c39c2f5079c709c7cf98e43afa973f14d88ece7e29c2e3")
+	let ikmR = HexDecodeMust("26b923eade72941c8a85b09986cdfa3f1296852261adedc52d58d2930269812b")
+	let psk = HexDecodeMust("0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82")
+	let pskId = HexDecodeMust("456e6e796e20447572696e206172616e204d6f726961")
+
+	let kpR = match DeriveKeyPair(ikmR.AsSlice()) {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("DeriveKeyPair(ikmR) failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(kpR.publicKey.AsSlice()), "13640af826b722fc04feaa4de2f28fbd5ecc03623b317834e7ff4120dbe73062")
+
+	let setup = match SetupPskSenderWithSeed(
+		suite,
+		kpR.publicKey.AsSlice(),
+		info.AsSlice(),
+		psk.AsSlice(),
+		pskId.AsSlice(),
+		ikmE.AsSlice()
+	) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupPskSenderWithSeed failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	t.Equal(HexOf(setup.enc.AsSlice()), "2261299c3f40a9afc133b969a97f05e95be2c514e54f3de26cbe5644ac735b04")
+	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "112e0465562045b7368653e7")
+	t.Equal(
+		HexOf(sender.ExporterSecret().AsSlice()),
+		"73b506dc8b6b4269027f80b0362def5cbb57ee50eed0c2873dac9181f453c5ac"
+	)
+
+	var receiver = match SetupPskReceiver(
+		suite,
+		setup.enc.AsSlice(),
+		kpR.privateKey.AsSlice(),
+		info.AsSlice(),
+		psk.AsSlice(),
+		pskId.AsSlice()
+	) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupPskReceiver failed: " + e.ToString())
+			return
+		}
+	}
+
+	let pt = HexDecodeMust("4265617574792069732074727574682c20747275746820626561757479")
+	let aad0 = HexDecodeMust("436f756e742d30")
+	let ct0 = match sender.Seal(aad0.AsSlice(), pt.AsSlice()) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("A.2.2 seq 0 Seal failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(
+		HexOf(ct0.AsSlice()),
+		"4a177f9c0d6f15cfdf533fb65bf84aecdc6ab16b8b85b4cf65a370e07fc1d78d28fb073214525276f4a89608ff"
+	)
+	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("A.2.2 seq 0 Open failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(open0.AsSlice()), HexOf(pt.AsSlice()))
+
+	let expCtx = match receiver.Export(b"TestContext", 32) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("A.2.2 Export failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(expCtx.AsSlice()), "ad40e3ae14f21c99bfdebc20ae14ab86f4ca2dc9a4799d200f43a25f99fa78ae")
+}
+
+@Test
+fun TestSingleShotAllSuitesAndRandomKeyGen(t: ^testing.Test) {
+	let suites: Array[CipherSuite, 3] = [
+		CipherSuite.X25519HkdfSha256Aes128Gcm(),
+		CipherSuite.X25519HkdfSha256Aes256Gcm(),
+		CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+	]
+	let kpR = match GenerateKeyPair() {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("GenerateKeyPair failed: " + e.ToString())
+			return
+		}
+	}
+	let pubCheck = match PublicKeyFromPrivate(kpR.privateKey.AsSlice()) {
+		.Ok(pk) => pk
+		.Err(e) => {
+			t.Fail("PublicKeyFromPrivate failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(pubCheck.AsSlice()), HexOf(kpR.publicKey.AsSlice()))
+
+	let psk = b"0123456789abcdef0123456789abcdef"
+	let pskId = b"test-psk-id"
+
+	var i: I64 = 0
+	for i < 3 {
+		let suite = suites[i]
+		let sealed = match SealBase(suite, kpR.publicKey.AsSlice(), b"ech-info", b"aad-header", b"secret payload") {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("SealBase failed: " + e.ToString())
+				return
+			}
+		}
+		let opened = match OpenBase(
+			suite,
+			sealed.enc.AsSlice(),
+			kpR.privateKey.AsSlice(),
+			b"ech-info",
+			b"aad-header",
+			sealed.ciphertext.AsSlice()
+		) {
+			.Ok(p) => p
+			.Err(e) => {
+				t.Fail("OpenBase failed: " + e.ToString())
+				return
+			}
+		}
+		t.Equal(HexOf(opened.AsSlice()), HexOf(b"secret payload"))
+
+		let sealedPsk = match SealPsk(suite, kpR.publicKey.AsSlice(), b"psk-info", b"psk-aad", b"psk payload", psk, pskId) {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("SealPsk failed: " + e.ToString())
+				return
+			}
+		}
+		let openedPsk = match OpenPsk(
+			suite,
+			sealedPsk.enc.AsSlice(),
+			kpR.privateKey.AsSlice(),
+			b"psk-info",
+			b"psk-aad",
+			sealedPsk.ciphertext.AsSlice(),
+			psk,
+			pskId
+		) {
+			.Ok(p) => p
+			.Err(e) => {
+				t.Fail("OpenPsk failed: " + e.ToString())
+				return
+			}
+		}
+		t.Equal(HexOf(openedPsk.AsSlice()), HexOf(b"psk payload"))
+		i += 1
+	}
+}
+
+@Test
+fun TestAadTamperAndSeqNotIncrementedOnOpenFailure(t: ^testing.Test) {
+	let suite = CipherSuite.X25519HkdfSha256Aes256Gcm()
+	let kpR = match GenerateKeyPair() {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("GenerateKeyPair failed: " + e.ToString())
+			return
+		}
+	}
+	let setup = match SetupBaseSender(suite, kpR.publicKey.AsSlice(), b"tamper-test") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupBaseSender failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), b"tamper-test") {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupBaseReceiver failed: " + e.ToString())
+			return
+		}
+	}
+
+	let ct = match sender.Seal(b"authentic-aad", b"hello world") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("Seal failed: " + e.ToString())
+			return
+		}
+	}
+
+	// Tampered AAD must fail with AuthenticationFailed and MUST NOT increment receiver.seq
+	match receiver.Open(b"tampered-aad", ct.AsSlice()) {
+		.Ok(_) => t.Fail("Open with tampered AAD must fail")
+		.Err(e) => t.Assert(e.kind == .AuthenticationFailed, "expected AuthenticationFailed on tampered AAD")
+	}
+	t.Assert(receiver.Sequence() == 0u128, "receiver seq must not increment on failed Open")
+
+	// Tampered ciphertext byte must fail with AuthenticationFailed and MUST NOT increment receiver.seq
+	let badCt = List[U8].WithCapacity(ct.Len())
+	badCt.AppendSlice(ct.AsSlice())
+	badCt[0] = badCt[0] ^ 0x01u8
+	match receiver.Open(b"authentic-aad", badCt.AsSlice()) {
+		.Ok(_) => t.Fail("Open with tampered ciphertext must fail")
+		.Err(e) => t.Assert(e.kind == .AuthenticationFailed, "expected AuthenticationFailed on tampered ct")
+	}
+	t.Assert(receiver.Sequence() == 0u128, "receiver seq must not increment on failed Open")
+
+	// Authentic AAD & ciphertext must still succeed at seq 0
+	let pt = match receiver.Open(b"authentic-aad", ct.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("authentic Open after failed attempt should succeed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(pt.AsSlice()), HexOf(b"hello world"))
+	t.Assert(receiver.Sequence() == 1u128, "receiver seq should now be 1")
+}
+
+@Test
+fun TestSequenceOverflowRejection(t: ^testing.Test) {
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let kpR = match GenerateKeyPair() {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("GenerateKeyPair failed: " + e.ToString())
+			return
+		}
+	}
+	let setup = match SetupBaseSender(suite, kpR.publicKey.AsSlice(), b"overflow-test") {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("SetupBaseSender failed: " + e.ToString())
+			return
+		}
+	}
+	var sender = setup.context
+	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), b"overflow-test") {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("SetupBaseReceiver failed: " + e.ToString())
+			return
+		}
+	}
+
+	// Set sequence to the last valid sequence number: MAX_SEQ_96 - 1 = 2^96 - 2
+	sender.seq = MAX_SEQ_96 - 1u128
+	receiver.seq = MAX_SEQ_96 - 1u128
+
+	let lastCt = match sender.Seal(b"last-aad", b"last-message") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("Seal at MAX_SEQ_96 - 1 should succeed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(sender.Sequence() == MAX_SEQ_96, "sender seq should reach MAX_SEQ_96")
+
+	let lastPt = match receiver.Open(b"last-aad", lastCt.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("Open at MAX_SEQ_96 - 1 should succeed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(HexOf(lastPt.AsSlice()), HexOf(b"last-message"))
+	t.Assert(receiver.Sequence() == MAX_SEQ_96, "receiver seq should reach MAX_SEQ_96")
+
+	// Next Seal and Open MUST be rejected with MessageLimitReached
+	match sender.Seal(b"overflow", b"must-fail") {
+		.Ok(_) => t.Fail("Seal at MAX_SEQ_96 must fail with MessageLimitReached")
+		.Err(e) => t.Assert(e.kind == .MessageLimitReached, "expected MessageLimitReached on sender")
+	}
+	match receiver.Open(b"overflow", lastCt.AsSlice()) {
+		.Ok(_) => t.Fail("Open at MAX_SEQ_96 must fail with MessageLimitReached")
+		.Err(e) => t.Assert(e.kind == .MessageLimitReached, "expected MessageLimitReached on receiver")
+	}
+}
+
+@Test
+fun TestInvalidInputsRejected(t: ^testing.Test) {
+	let suite = CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+	let kpR = match GenerateKeyPair() {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("GenerateKeyPair failed: " + e.ToString())
+			return
+		}
+	}
+
+	// Low-order all-zero public key must be rejected by X25519
+	var zeroPub: Array[U8, 32] = Array.Zero()
+	match SetupBaseSender(suite, zeroPub.AsSlice(), b"") {
+		.Ok(_) => t.Fail("all-zero public key must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidPublicKey, "expected InvalidPublicKey for low-order key")
+	}
+
+	// Wrong public key length
+	match SetupBaseSender(suite, b"short", b"") {
+		.Ok(_) => t.Fail("short public key must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidKeyLength, "expected InvalidKeyLength for short key")
+	}
+
+	// Empty PSK or PSK ID in PSK mode
+	match SetupPskSender(suite, kpR.publicKey.AsSlice(), b"", b"", b"id-only") {
+		.Ok(_) => t.Fail("empty PSK must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidPsk, "expected InvalidPsk for empty PSK")
+	}
+	match SetupPskSender(suite, kpR.publicKey.AsSlice(), b"", b"psk-only", b"") {
+		.Ok(_) => t.Fail("empty PSK ID must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidPsk, "expected InvalidPsk for empty PSK ID")
+	}
+	match SetupPskSender(suite, kpR.publicKey.AsSlice(), b"", b"", b"") {
+		.Ok(_) => t.Fail("both empty PSK and PSK ID in PSK mode must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidPsk, "expected InvalidPsk for missing PSK")
+	}
+}
