@@ -1,0 +1,101 @@
+//! Performance benchmarks for `lin-community/hpke` (RFC 9180).
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MakeBenchPayload(n: I64) -> List[U8] {
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push((i * 31 + 7) as U8)
+		i += 1
+	}
+	out
+}
+
+@Bench
+fun BenchHpkeEncapDecap(b: ^testing.Bench) {
+	let seed = MakeBenchPayload(32)
+	let kp = match DeriveKeyPair(seed.AsSlice()) {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let ephSeed = MakeBenchPayload(32)
+	b.Iter { =>
+		match EncapWithSeed(kp.publicKey.AsSlice(), ephSeed.AsSlice()) {
+			.Ok(encap) => {
+				match Decap(encap.enc.AsSlice(), kp.privateKey.AsSlice()) {
+					.Ok(ss) => b.Keep(ss[0])
+					.Err(_) => b.Keep(0u8)
+				}
+			}
+			.Err(_) => b.Keep(0u8)
+		}
+	}
+}
+
+@Bench
+fun BenchHpkeSeal1KB_Aes128Gcm(b: ^testing.Bench) {
+	let seed = MakeBenchPayload(32)
+	let kp = match DeriveKeyPair(seed.AsSlice()) {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let pt = MakeBenchPayload(1024)
+	b.SetBytes(1024)
+	b.Iter { =>
+		match SealBase(suite, kp.publicKey.AsSlice(), b"hpke-bench", b"aad", pt.AsSlice()) {
+			.Ok(msg) => b.Keep(msg.ciphertext.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}
+
+@Bench
+fun BenchHpkeOpen1KB_Aes128Gcm(b: ^testing.Bench) {
+	let seed = MakeBenchPayload(32)
+	let kp = match DeriveKeyPair(seed.AsSlice()) {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let pt = MakeBenchPayload(1024)
+	let sealed = match SealBase(suite, kp.publicKey.AsSlice(), b"hpke-bench", b"aad", pt.AsSlice()) {
+		.Ok(m) => m
+		.Err(_) => return
+	}
+	b.SetBytes(1024)
+	b.Iter { =>
+		match OpenBase(
+			suite,
+			sealed.enc.AsSlice(),
+			kp.privateKey.AsSlice(),
+			b"hpke-bench",
+			b"aad",
+			sealed.ciphertext.AsSlice(),
+		) {
+			.Ok(out) => b.Keep(out.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}
+
+@Bench
+fun BenchHpkeSeal1KB_ChaCha20(b: ^testing.Bench) {
+	let seed = MakeBenchPayload(32)
+	let kp = match DeriveKeyPair(seed.AsSlice()) {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let suite = CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+	let pt = MakeBenchPayload(1024)
+	b.SetBytes(1024)
+	b.Iter { =>
+		match SealBase(suite, kp.publicKey.AsSlice(), b"hpke-bench", b"aad", pt.AsSlice()) {
+			.Ok(msg) => b.Keep(msg.ciphertext.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}

@@ -43,7 +43,7 @@ pub fun LabeledExpand(
 	prk: Slice[U8],
 	label: Slice[U8],
 	info: Slice[U8],
-	length: I64
+	length: I64,
 ) -> List[U8] ! HpkeError {
 	if length < 0 || length > 255 * 32 {
 		return .Err(HpkeError.New(.InvalidOutputLength, "hpke: LabeledExpand length must be in 0..=8160"))

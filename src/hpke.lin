@@ -72,7 +72,7 @@ def CipherSuite {
 			((kdfId >> 8u16) & 0xffu16) as U8,
 			(kdfId & 0xffu16) as U8,
 			((aeadId >> 8u16) & 0xffu16) as U8,
-			(aeadId & 0xffu16) as U8
+			(aeadId & 0xffu16) as U8,
 		]
 	}
 }
@@ -105,7 +105,7 @@ fun RunKeySchedule(
 	sharedSecret: Slice[U8],
 	info: Slice[U8],
 	psk: Slice[U8],
-	pskId: Slice[U8]
+	pskId: Slice[U8],
 ) -> KeyScheduleMaterial ! HpkeError {
 	try VerifyPskInputs(mode, psk, pskId)
 	let suiteId = suite.SuiteId()
@@ -341,7 +341,7 @@ pub fun SetupBaseSenderWithSeed(
 	suite: CipherSuite,
 	pkR: Slice[U8],
 	info: Slice[U8],
-	ikmE: Slice[U8]
+	ikmE: Slice[U8],
 ) -> SenderSetupResult ! HpkeError {
 	var encap = try EncapWithSeed(pkR, ikmE)
 	let matRes = RunKeySchedule(suite, .Base, encap.sharedSecret.AsSlice(), info, b"", b"")
@@ -364,7 +364,7 @@ pub fun SetupBaseReceiver(
 	suite: CipherSuite,
 	enc: Slice[U8],
 	skR: Slice[U8],
-	info: Slice[U8]
+	info: Slice[U8],
 ) -> ReceiverContext ! HpkeError {
 	let sharedSecret = try Decap(enc, skR)
 	let matRes = RunKeySchedule(suite, .Base, sharedSecret.AsSlice(), info, b"", b"")
@@ -380,7 +380,7 @@ pub fun SetupPskSenderWithSeed(
 	info: Slice[U8],
 	psk: Slice[U8],
 	pskId: Slice[U8],
-	ikmE: Slice[U8]
+	ikmE: Slice[U8],
 ) -> SenderSetupResult ! HpkeError {
 	try VerifyPskInputs(.Psk, psk, pskId)
 	var encap = try EncapWithSeed(pkR, ikmE)
@@ -396,7 +396,7 @@ pub fun SetupPskSender(
 	pkR: Slice[U8],
 	info: Slice[U8],
 	psk: Slice[U8],
-	pskId: Slice[U8]
+	pskId: Slice[U8],
 ) -> SenderSetupResult ! HpkeError {
 	try VerifyPskInputs(.Psk, psk, pskId)
 	var encap = try Encap(pkR)
@@ -413,7 +413,7 @@ pub fun SetupPskReceiver(
 	skR: Slice[U8],
 	info: Slice[U8],
 	psk: Slice[U8],
-	pskId: Slice[U8]
+	pskId: Slice[U8],
 ) -> ReceiverContext ! HpkeError {
 	try VerifyPskInputs(.Psk, psk, pskId)
 	let sharedSecret = try Decap(enc, skR)
@@ -429,7 +429,7 @@ pub fun SealBase(
 	pkR: Slice[U8],
 	info: Slice[U8],
 	aad: Slice[U8],
-	pt: Slice[U8]
+	pt: Slice[U8],
 ) -> SealedMessage ! HpkeError {
 	let setup = try SetupBaseSender(suite, pkR, info)
 	var ctx = setup.context
@@ -446,7 +446,7 @@ pub fun OpenBase(
 	skR: Slice[U8],
 	info: Slice[U8],
 	aad: Slice[U8],
-	ct: Slice[U8]
+	ct: Slice[U8],
 ) -> List[U8] ! HpkeError {
 	var ctx = try SetupBaseReceiver(suite, enc, skR, info)
 	let ptRes = ctx.Open(aad, ct)
@@ -462,7 +462,7 @@ pub fun SealPsk(
 	aad: Slice[U8],
 	pt: Slice[U8],
 	psk: Slice[U8],
-	pskId: Slice[U8]
+	pskId: Slice[U8],
 ) -> SealedMessage ! HpkeError {
 	let setup = try SetupPskSender(suite, pkR, info, psk, pskId)
 	var ctx = setup.context
@@ -481,7 +481,7 @@ pub fun OpenPsk(
 	aad: Slice[U8],
 	ct: Slice[U8],
 	psk: Slice[U8],
-	pskId: Slice[U8]
+	pskId: Slice[U8],
 ) -> List[U8] ! HpkeError {
 	var ctx = try SetupPskReceiver(suite, enc, skR, info, psk, pskId)
 	let ptRes = ctx.Open(aad, ct)

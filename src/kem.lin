@@ -125,7 +125,7 @@ pub fun DeriveKeyPair(ikm: Slice[U8]) -> KeyPair ! HpkeError {
 
 /// Generates a fresh random `DHKEM(X25519, HKDF-SHA256)` key pair using the OS CSPRNG.
 pub fun GenerateKeyPair() -> KeyPair ! HpkeError {
-	let ikm = match rand.RandomBytes(32) {
+	let ikm = match rand.Bytes(32) {
 		.Ok(v) => v
 		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
 	}
@@ -165,7 +165,7 @@ pub fun EncapWithSeed(pkR: Slice[U8], ikmE: Slice[U8]) -> EncapResult ! HpkeErro
 
 /// Randomized `DHKEM(X25519, HKDF-SHA256)` encapsulation using the OS CSPRNG.
 pub fun Encap(pkR: Slice[U8]) -> EncapResult ! HpkeError {
-	let ikmE = match rand.RandomBytes(32) {
+	let ikmE = match rand.Bytes(32) {
 		.Ok(v) => v
 		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
 	}

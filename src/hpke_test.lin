@@ -77,7 +77,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "56d890e5accaaf011cff4b7d")
 	t.Equal(
 		HexOf(sender.ExporterSecret().AsSlice()),
-		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8"
+		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8",
 	)
 
 	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), info.AsSlice()) {
@@ -90,7 +90,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	t.Equal(HexOf(receiver.BaseNonce().AsSlice()), "56d890e5accaaf011cff4b7d")
 	t.Equal(
 		HexOf(receiver.ExporterSecret().AsSlice()),
-		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8"
+		"45ff1c2e220db587171952c0592d5f5ebe103f1561a2614e38f2ffd47e99e3f8",
 	)
 
 	// A.1.1.1 Encryptions: seq 0, 1, 2, 4, 255, 256
@@ -107,7 +107,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct0.AsSlice()),
-		"f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a"
+		"f938558b5d72f1a23810b4be2ab4f84331acc02fc97babc53a52ae8218a355a96d8770ac83d07bea87e13c512a",
 	)
 	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
 		.Ok(p) => p
@@ -129,7 +129,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct1.AsSlice()),
-		"af2d7e9ac9ae7e270f46ba1f975be53c09f8d875bdc8535458c2494e8a6eab251c03d0c22a56b8ca42c2063b84"
+		"af2d7e9ac9ae7e270f46ba1f975be53c09f8d875bdc8535458c2494e8a6eab251c03d0c22a56b8ca42c2063b84",
 	)
 	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
 		.Ok(p) => p
@@ -151,7 +151,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct2.AsSlice()),
-		"498dfcabd92e8acedc281e85af1cb4e3e31c7dc394a1ca20e173cb72516491588d96a19ad4a683518973dcc180"
+		"498dfcabd92e8acedc281e85af1cb4e3e31c7dc394a1ca20e173cb72516491588d96a19ad4a683518973dcc180",
 	)
 	let open2 = match receiver.Open(aad2.AsSlice(), ct2.AsSlice()) {
 		.Ok(p) => p
@@ -175,7 +175,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct4.AsSlice()),
-		"583bd32bc67a5994bb8ceaca813d369bca7b2a42408cddef5e22f880b631215a09fc0012bc69fccaa251c0246d"
+		"583bd32bc67a5994bb8ceaca813d369bca7b2a42408cddef5e22f880b631215a09fc0012bc69fccaa251c0246d",
 	)
 	let open4 = match receiver.Open(aad4.AsSlice(), ct4.AsSlice()) {
 		.Ok(p) => p
@@ -198,7 +198,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct255.AsSlice()),
-		"7175db9717964058640a3a11fb9007941a5d1757fda1a6935c805c21af32505bf106deefec4a49ac38d71c9e0a"
+		"7175db9717964058640a3a11fb9007941a5d1757fda1a6935c805c21af32505bf106deefec4a49ac38d71c9e0a",
 	)
 	let open255 = match receiver.Open(aad255.AsSlice(), ct255.AsSlice()) {
 		.Ok(p) => p
@@ -222,7 +222,7 @@ fun TestRfc9180AppendixA1BaseAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct256.AsSlice()),
-		"957f9800542b0b8891badb026d79cc54597cb2d225b54c00c5238c25d05c30e3fbeda97d2e0e1aba483a2df9f2"
+		"957f9800542b0b8891badb026d79cc54597cb2d225b54c00c5238c25d05c30e3fbeda97d2e0e1aba483a2df9f2",
 	)
 	let open256 = match receiver.Open(aad256.AsSlice(), ct256.AsSlice()) {
 		.Ok(p) => p
@@ -288,7 +288,7 @@ fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
 		info.AsSlice(),
 		psk.AsSlice(),
 		pskId.AsSlice(),
-		ikmE.AsSlice()
+		ikmE.AsSlice(),
 	) {
 		.Ok(s) => s
 		.Err(e) => {
@@ -301,7 +301,7 @@ fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
 	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "9518635eba129d5ce0914555")
 	t.Equal(
 		HexOf(sender.ExporterSecret().AsSlice()),
-		"3d76025dbbedc49448ec3f9080a1abab6b06e91c0b11ad23c912f043a0ee7655"
+		"3d76025dbbedc49448ec3f9080a1abab6b06e91c0b11ad23c912f043a0ee7655",
 	)
 
 	var receiver = match SetupPskReceiver(
@@ -310,7 +310,7 @@ fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
 		kpR.privateKey.AsSlice(),
 		info.AsSlice(),
 		psk.AsSlice(),
-		pskId.AsSlice()
+		pskId.AsSlice(),
 	) {
 		.Ok(r) => r
 		.Err(e) => {
@@ -330,7 +330,7 @@ fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct0.AsSlice()),
-		"e52c6fed7f758d0cf7145689f21bc1be6ec9ea097fef4e959440012f4feb73fb611b946199e681f4cfc34db8ea"
+		"e52c6fed7f758d0cf7145689f21bc1be6ec9ea097fef4e959440012f4feb73fb611b946199e681f4cfc34db8ea",
 	)
 	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
 		.Ok(p) => p
@@ -351,7 +351,7 @@ fun TestRfc9180AppendixA1PskAes128Gcm(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct1.AsSlice()),
-		"49f3b19b28a9ea9f43e8c71204c00d4a490ee7f61387b6719db765e948123b45b61633ef059ba22cd62437c8ba"
+		"49f3b19b28a9ea9f43e8c71204c00d4a490ee7f61387b6719db765e948123b45b61633ef059ba22cd62437c8ba",
 	)
 	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
 		.Ok(p) => p
@@ -422,7 +422,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "5c4d98150661b848853b547f")
 	t.Equal(
 		HexOf(sender.ExporterSecret().AsSlice()),
-		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922"
+		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922",
 	)
 
 	var receiver = match SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), info.AsSlice()) {
@@ -435,7 +435,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	t.Equal(HexOf(receiver.BaseNonce().AsSlice()), "5c4d98150661b848853b547f")
 	t.Equal(
 		HexOf(receiver.ExporterSecret().AsSlice()),
-		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922"
+		"a3b010d4994890e2c6968a36f64470d3c824c8f5029942feb11e7a74b2921922",
 	)
 
 	// A.2.1.1 Encryptions: seq 0, 1, 2, 4, 255, 256
@@ -451,7 +451,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct0.AsSlice()),
-		"1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28"
+		"1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28",
 	)
 	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
 		.Ok(p) => p
@@ -472,7 +472,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct1.AsSlice()),
-		"6b53c051e4199c518de79594e1c4ab18b96f081549d45ce015be002090bb119e85285337cc95ba5f59992dc98c"
+		"6b53c051e4199c518de79594e1c4ab18b96f081549d45ce015be002090bb119e85285337cc95ba5f59992dc98c",
 	)
 	let open1 = match receiver.Open(aad1.AsSlice(), ct1.AsSlice()) {
 		.Ok(p) => p
@@ -493,7 +493,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct2.AsSlice()),
-		"71146bd6795ccc9c49ce25dda112a48f202ad220559502cef1f34271e0cb4b02b4f10ecac6f48c32f878fae86b"
+		"71146bd6795ccc9c49ce25dda112a48f202ad220559502cef1f34271e0cb4b02b4f10ecac6f48c32f878fae86b",
 	)
 	let open2 = match receiver.Open(aad2.AsSlice(), ct2.AsSlice()) {
 		.Ok(p) => p
@@ -516,7 +516,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct255.AsSlice()),
-		"18ab939d63ddec9f6ac2b60d61d36a7375d2070c9b683861110757062c52b8880a5f6b3936da9cd6c23ef2a95c"
+		"18ab939d63ddec9f6ac2b60d61d36a7375d2070c9b683861110757062c52b8880a5f6b3936da9cd6c23ef2a95c",
 	)
 	let open255 = match receiver.Open(aad255.AsSlice(), ct255.AsSlice()) {
 		.Ok(p) => p
@@ -537,7 +537,7 @@ fun TestRfc9180AppendixA2BaseChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct256.AsSlice()),
-		"7a4a13e9ef23978e2c520fd4d2e757514ae160cd0cd05e556ef692370ca53076214c0c40d4c728d6ed9e727a5b"
+		"7a4a13e9ef23978e2c520fd4d2e757514ae160cd0cd05e556ef692370ca53076214c0c40d4c728d6ed9e727a5b",
 	)
 	let open256 = match receiver.Open(aad256.AsSlice(), ct256.AsSlice()) {
 		.Ok(p) => p
@@ -602,7 +602,7 @@ fun TestRfc9180AppendixA2PskChaCha20Poly1305(t: ^testing.Test) {
 		info.AsSlice(),
 		psk.AsSlice(),
 		pskId.AsSlice(),
-		ikmE.AsSlice()
+		ikmE.AsSlice(),
 	) {
 		.Ok(s) => s
 		.Err(e) => {
@@ -615,7 +615,7 @@ fun TestRfc9180AppendixA2PskChaCha20Poly1305(t: ^testing.Test) {
 	t.Equal(HexOf(sender.BaseNonce().AsSlice()), "112e0465562045b7368653e7")
 	t.Equal(
 		HexOf(sender.ExporterSecret().AsSlice()),
-		"73b506dc8b6b4269027f80b0362def5cbb57ee50eed0c2873dac9181f453c5ac"
+		"73b506dc8b6b4269027f80b0362def5cbb57ee50eed0c2873dac9181f453c5ac",
 	)
 
 	var receiver = match SetupPskReceiver(
@@ -624,7 +624,7 @@ fun TestRfc9180AppendixA2PskChaCha20Poly1305(t: ^testing.Test) {
 		kpR.privateKey.AsSlice(),
 		info.AsSlice(),
 		psk.AsSlice(),
-		pskId.AsSlice()
+		pskId.AsSlice(),
 	) {
 		.Ok(r) => r
 		.Err(e) => {
@@ -644,7 +644,7 @@ fun TestRfc9180AppendixA2PskChaCha20Poly1305(t: ^testing.Test) {
 	}
 	t.Equal(
 		HexOf(ct0.AsSlice()),
-		"4a177f9c0d6f15cfdf533fb65bf84aecdc6ab16b8b85b4cf65a370e07fc1d78d28fb073214525276f4a89608ff"
+		"4a177f9c0d6f15cfdf533fb65bf84aecdc6ab16b8b85b4cf65a370e07fc1d78d28fb073214525276f4a89608ff",
 	)
 	let open0 = match receiver.Open(aad0.AsSlice(), ct0.AsSlice()) {
 		.Ok(p) => p
@@ -670,7 +670,7 @@ fun TestSingleShotAllSuitesAndRandomKeyGen(t: ^testing.Test) {
 	let suites: Array[CipherSuite, 3] = [
 		CipherSuite.X25519HkdfSha256Aes128Gcm(),
 		CipherSuite.X25519HkdfSha256Aes256Gcm(),
-		CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+		CipherSuite.X25519HkdfSha256ChaCha20Poly1305(),
 	]
 	let kpR = match GenerateKeyPair() {
 		.Ok(kp) => kp
@@ -707,7 +707,7 @@ fun TestSingleShotAllSuitesAndRandomKeyGen(t: ^testing.Test) {
 			kpR.privateKey.AsSlice(),
 			b"ech-info",
 			b"aad-header",
-			sealed.ciphertext.AsSlice()
+			sealed.ciphertext.AsSlice(),
 		) {
 			.Ok(p) => p
 			.Err(e) => {
@@ -732,7 +732,7 @@ fun TestSingleShotAllSuitesAndRandomKeyGen(t: ^testing.Test) {
 			b"psk-aad",
 			sealedPsk.ciphertext.AsSlice(),
 			psk,
-			pskId
+			pskId,
 		) {
 			.Ok(p) => p
 			.Err(e) => {
@@ -880,7 +880,7 @@ fun TestInvalidInputsRejected(t: ^testing.Test) {
 	}
 
 	// Low-order all-zero public key must be rejected by X25519
-	var zeroPub: Array[U8, 32] = Array.Zero()
+	let zeroPub: Array[U8, 32] = Array.Zero()
 	match SetupBaseSender(suite, zeroPub.AsSlice(), b"") {
 		.Ok(_) => t.Fail("all-zero public key must fail")
 		.Err(e) => t.Assert(e.kind == .InvalidPublicKey, "expected InvalidPublicKey for low-order key")
