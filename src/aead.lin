@@ -11,6 +11,7 @@ pub enum AeadId {
 
 def AeadId {
 	/// Returns the 2-byte big-endian RFC 9180 numeric AEAD identifier.
+	@NoGC
 	pub fun Id(self) -> U16 {
 		match self {
 			.Aes128Gcm => 0x0001u16
@@ -20,6 +21,7 @@ def AeadId {
 	}
 
 	/// Returns the AEAD key length `Nk` in bytes.
+	@NoGC
 	pub fun Nk(self) -> I64 {
 		match self {
 			.Aes128Gcm => 16
@@ -29,6 +31,7 @@ def AeadId {
 	}
 
 	/// Returns the AEAD nonce length `Nn` in bytes (12 for all supported AEADs).
+	@NoGC
 	pub fun Nn(self) -> I64 {
 		match self {
 			.Aes128Gcm => 12
@@ -38,6 +41,7 @@ def AeadId {
 	}
 
 	/// Returns the AEAD authentication tag length `Nt` in bytes (16 for all supported AEADs).
+	@NoGC
 	pub fun Nt(self) -> I64 {
 		match self {
 			.Aes128Gcm => 16

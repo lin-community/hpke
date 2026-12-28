@@ -11,6 +11,7 @@ pub enum KdfId {
 
 def KdfId {
 	/// Returns the 2-byte big-endian RFC 9180 numeric KDF identifier.
+	@NoGC
 	pub fun Id(self) -> U16 {
 		match self {
 			.HkdfSha256 => 0x0001u16
@@ -18,6 +19,7 @@ def KdfId {
 	}
 
 	/// Returns the hash output length `Nh` in bytes.
+	@NoGC
 	pub fun Nh(self) -> I64 {
 		match self {
 			.HkdfSha256 => 32

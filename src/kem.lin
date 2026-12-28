@@ -10,6 +10,7 @@ pub enum KemId {
 
 def KemId {
 	/// Returns the 2-byte big-endian RFC 9180 numeric KEM identifier.
+	@NoGC
 	pub fun Id(self) -> U16 {
 		match self {
 			.DhkemX25519HkdfSha256 => 0x0020u16
@@ -17,6 +18,7 @@ def KemId {
 	}
 
 	/// Returns the KEM shared secret length `Nsecret` in bytes.
+	@NoGC
 	pub fun Nsecret(self) -> I64 {
 		match self {
 			.DhkemX25519HkdfSha256 => 32
@@ -24,6 +26,7 @@ def KemId {
 	}
 
 	/// Returns the encapsulated key length `Nenc` in bytes.
+	@NoGC
 	pub fun Nenc(self) -> I64 {
 		match self {
 			.DhkemX25519HkdfSha256 => 32
@@ -31,6 +34,7 @@ def KemId {
 	}
 
 	/// Returns the serialized public key length `Npk` in bytes.
+	@NoGC
 	pub fun Npk(self) -> I64 {
 		match self {
 			.DhkemX25519HkdfSha256 => 32
@@ -38,6 +42,7 @@ def KemId {
 	}
 
 	/// Returns the serialized private key length `Nsk` in bytes.
+	@NoGC
 	pub fun Nsk(self) -> I64 {
 		match self {
 			.DhkemX25519HkdfSha256 => 32
@@ -71,6 +76,7 @@ def EncapResult {
 	}
 }
 
+@NoGC
 fun KemSuiteId(kemId: KemId) -> Array[U8, 5] {
 	let id = kemId.Id()
 	[0x4bu8, 0x45u8, 0x4du8, ((id >> 8u16) & 0xffu16) as U8, (id & 0xffu16) as U8]
