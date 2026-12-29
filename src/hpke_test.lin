@@ -2,6 +2,7 @@
 
 @file:When(BuildTarget.IS_TEST)
 
+import std.crypto
 import std.encoding
 import std.testing
 
@@ -905,4 +906,151 @@ fun TestInvalidInputsRejected(t: ^testing.Test) {
 		.Ok(_) => t.Fail("both empty PSK and PSK ID in PSK mode must fail")
 		.Err(e) => t.Assert(e.kind == .InvalidPsk, "expected InvalidPsk for missing PSK")
 	}
+}
+
+@Test
+fun TestStreamingKdfMatchesStdCryptoReference(t: ^testing.Test) {
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let suiteId = suite.SuiteId()
+	let longSalt = List[U8].WithCapacity(80)
+	let longInfo = List[U8].WithCapacity(300)
+	var i: I64 = 0
+	for i < 80 {
+		longSalt.Push((i * 17 + 3 & 0xff) as U8)
+		i += 1
+	}
+	i = 0
+	for i < 300 {
+		longInfo.Push((i * 29 + 11 & 0xff) as U8)
+		i += 1
+	}
+
+	// Cross-check LabeledExtract with empty, 32-byte, and >64-byte salt against std.crypto.HkdfExtractSha256.
+	let salts: Array[Slice[U8], 3] = [b"", b"0123456789abcdef0123456789abcdef", longSalt.AsSlice()]
+	var si: I64 = 0
+	for si < 3 {
+		let got = LabeledExtract(suiteId.AsSlice(), salts[si], b"test_label", longInfo.AsSlice())
+		let refInput = List[U8].WithCapacity(7 + 10 + 10 + longInfo.Len())
+		refInput.AppendSlice(b"HPKE-v1")
+		refInput.AppendSlice(suiteId.AsSlice())
+		refInput.AppendSlice(b"test_label")
+		refInput.AppendSlice(longInfo.AsSlice())
+		let expected = crypto.HkdfExtractSha256(salts[si], refInput.AsSlice())
+		t.Equal(HexOf(got.AsSlice()), HexOf(expected.AsSlice()))
+		si += 1
+	}
+
+	// Cross-check LabeledExpand across 0, single-block, and multi-block lengths, including >64-byte PRK.
+	let lengths: Array[I64, 7] = [0, 1, 16, 32, 33, 64, 128]
+	var li: I64 = 0
+	for li < 7 {
+		let outLen = lengths[li]
+		let got = match LabeledExpand(suiteId.AsSlice(), longSalt.AsSlice(), b"sec", longInfo.AsSlice(), outLen) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail("LabeledExpand failed: " + e.ToString())
+				return
+			}
+		}
+		let refInfo = List[U8].WithCapacity(2 + 7 + 10 + 3 + longInfo.Len())
+		refInfo.Push(((outLen >> 8) & 0xff) as U8)
+		refInfo.Push((outLen & 0xff) as U8)
+		refInfo.AppendSlice(b"HPKE-v1")
+		refInfo.AppendSlice(suiteId.AsSlice())
+		refInfo.AppendSlice(b"sec")
+		refInfo.AppendSlice(longInfo.AsSlice())
+		let expected = match crypto.HkdfExpandSha256(longSalt.AsSlice(), refInfo.AsSlice(), outLen) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail("std HkdfExpandSha256 failed: " + e.message)
+				return
+			}
+		}
+		t.Equal(HexOf(got.AsSlice()), HexOf(expected.AsSlice()))
+		li += 1
+	}
+
+	// Invalid output lengths must fail with InvalidOutputLength.
+	match LabeledExpand(suiteId.AsSlice(), longSalt.AsSlice(), b"sec", b"", -1) {
+		.Ok(_) => t.Fail("negative LabeledExpand length must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidOutputLength, "expected InvalidOutputLength for -1")
+	}
+	match LabeledExpand(suiteId.AsSlice(), longSalt.AsSlice(), b"sec", b"", 255 * 32 + 1) {
+		.Ok(_) => t.Fail("excessive LabeledExpand length must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidOutputLength, "expected InvalidOutputLength for 8161")
+	}
+}
+
+@Test
+fun TestConcurrentSealOpenRace(t: ^testing.Test) {
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let kpR = match GenerateKeyPair() {
+		.Ok(kp) => kp
+		.Err(e) => {
+			t.Fail("GenerateKeyPair failed: " + e.ToString())
+			return
+		}
+	}
+	let pk = kpR.publicKey
+	let sk = kpR.privateKey
+	let payload = b"hpke-concurrent-race-payload-0123456789"
+
+	let h0 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 12 {
+			match SealBase(suite, pk.AsSlice(), b"race-info-0", b"race-aad", payload) {
+				.Ok(sealed) => {
+					match OpenBase(
+						suite,
+						sealed.enc.AsSlice(),
+						sk.AsSlice(),
+						b"race-info-0",
+						b"race-aad",
+						sealed.ciphertext.AsSlice(),
+					) {
+						.Ok(pt) => {
+							if HexOf(pt.AsSlice()) == HexOf(payload) {
+								okCount += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				}
+				.Err(_) => {}
+			}
+			i += 1
+		}
+		okCount
+	}
+	let h1 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 12 {
+			match SealBase(CipherSuite.X25519HkdfSha256ChaCha20Poly1305(), pk.AsSlice(), b"race-info-1", b"race-aad", payload) {
+				.Ok(sealed) => {
+					match OpenBase(
+						CipherSuite.X25519HkdfSha256ChaCha20Poly1305(),
+						sealed.enc.AsSlice(),
+						sk.AsSlice(),
+						b"race-info-1",
+						b"race-aad",
+						sealed.ciphertext.AsSlice(),
+					) {
+						.Ok(pt) => {
+							if HexOf(pt.AsSlice()) == HexOf(payload) {
+								okCount += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				}
+				.Err(_) => {}
+			}
+			i += 1
+		}
+		okCount
+	}
+	t.Equal(h0.Join(), 12)
+	t.Equal(h1.Join(), 12)
 }

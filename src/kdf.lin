@@ -1,6 +1,7 @@
 //! RFC 9180 §4 & §7.2 Key Derivation Functions (`HKDF-SHA256`, KDF ID `0x0001`).
 
 import std.crypto
+import std.hash
 
 const HPKE_VERSION_LABEL: Slice[U8] = b"HPKE-v1"
 
@@ -27,16 +28,115 @@ def KdfId {
 	}
 }
 
+/// Pre-keyed stack-resident HMAC-SHA256 ipad/opad state for zero-allocation streaming KDF steps.
+struct HmacSha256Key {
+	ipad: Array[U8, 64]
+	opad: Array[U8, 64]
+}
+
+def HmacSha256Key {
+	@NoGC
+	fun New(key: Slice[U8]) -> HmacSha256Key {
+		var keyBlock: Array[U8, 64] = Array.Zero()
+		if key.Len() > 64 {
+			let hk = crypto.Sha256(key)
+			var i: I64 = 0
+			for i < 32 {
+				keyBlock[i] = hk[i]
+				i += 1
+			}
+		} else {
+			var i: I64 = 0
+			for i < key.Len() {
+				keyBlock[i] = key[i]
+				i += 1
+			}
+		}
+		var ipad: Array[U8, 64] = Array.Zero()
+		var opad: Array[U8, 64] = Array.Zero()
+		var i: I64 = 0
+		for i < 64 {
+			let kb = keyBlock[i]
+			ipad[i] = kb ^ 0x36u8
+			opad[i] = kb ^ 0x5cu8
+			i += 1
+		}
+		crypto.Zeroize(keyBlock.AsSlice())
+		HmacSha256Key{ ipad: ipad; opad: opad }
+	}
+
+	@NoGC
+	fun Zeroize(var self) {
+		crypto.Zeroize(self.ipad.AsSlice())
+		crypto.Zeroize(self.opad.AsSlice())
+	}
+
+	/// Computes `HMAC-SHA256(key, "HPKE-v1" || suiteId || label || ikm)` with zero heap allocations.
+	@NoGC
+	fun LabeledExtract(self, suiteId: Slice[U8], label: Slice[U8], ikm: Slice[U8]) -> Array[U8, 32] {
+		var inner = hash.Sha256Hasher.New()
+		inner.Update(self.ipad.AsSlice())
+		inner.Update(HPKE_VERSION_LABEL)
+		inner.Update(suiteId)
+		inner.Update(label)
+		inner.Update(ikm)
+		let innerDigest = inner.Finish()
+
+		var outer = hash.Sha256Hasher.New()
+		outer.Update(self.opad.AsSlice())
+		outer.Update(innerDigest.AsSlice())
+		let res = outer.Finish()
+		crypto.Zeroize(innerDigest.AsSlice())
+		res
+	}
+
+	/// Single-block RFC 5869 §2.3 `LabeledExpand` for `1 <= length <= 32` (`T(1)` only, zero heap allocations).
+	@NoGC
+	fun LabeledExpand32(self, suiteId: Slice[U8], label: Slice[U8], info: Slice[U8], length: I64) -> Array[U8, 32] {
+		let lenBuf: Array[U8, 2] = [((length >> 8) & 0xff) as U8, (length & 0xff) as U8]
+		let ctrBuf: Array[U8, 1] = [0x01u8]
+		var inner = hash.Sha256Hasher.New()
+		inner.Update(self.ipad.AsSlice())
+		inner.Update(lenBuf.AsSlice())
+		inner.Update(HPKE_VERSION_LABEL)
+		inner.Update(suiteId)
+		inner.Update(label)
+		inner.Update(info)
+		inner.Update(ctrBuf.AsSlice())
+		let innerDigest = inner.Finish()
+
+		var outer = hash.Sha256Hasher.New()
+		outer.Update(self.opad.AsSlice())
+		outer.Update(innerDigest.AsSlice())
+		let res = outer.Finish()
+		crypto.Zeroize(innerDigest.AsSlice())
+		res
+	}
+}
+
 /// Computes `LabeledExtract(salt, label, ikm)` per RFC 9180 §4 using HKDF-SHA256.
+@NoGC
 pub fun LabeledExtract(suiteId: Slice[U8], salt: Slice[U8], label: Slice[U8], ikm: Slice[U8]) -> Array[U8, 32] {
-	let labeledIkm = List[U8].WithCapacity(HPKE_VERSION_LABEL.Len() + suiteId.Len() + label.Len() + ikm.Len())
-	labeledIkm.AppendSlice(HPKE_VERSION_LABEL)
-	labeledIkm.AppendSlice(suiteId)
-	labeledIkm.AppendSlice(label)
-	labeledIkm.AppendSlice(ikm)
-	let prk = crypto.HkdfExtractSha256(salt, labeledIkm.AsSlice())
-	crypto.Zeroize(labeledIkm.AsSlice())
+	// Per RFC 5869 §2.2, empty salt is treated as 32 zero bytes, which zero-pads to the same 64-byte HMAC key block.
+	var hmacKey = HmacSha256Key.New(salt)
+	let prk = hmacKey.LabeledExtract(suiteId, label, ikm)
+	hmacKey.Zeroize()
 	prk
+}
+
+/// Internal zero-allocation single-block `LabeledExpand` for `1 <= length <= 32`.
+@NoGC
+fun LabeledExpand32(
+	suiteId: Slice[U8],
+	prk: Slice[U8],
+	label: Slice[U8],
+	info: Slice[U8],
+	length: I64,
+) -> Array[U8, 32] {
+	var hmacKey = HmacSha256Key.New(prk)
+	let out = hmacKey.LabeledExpand32(suiteId, label, info, length)
+	hmacKey.Zeroize()
+	out
 }
 
 /// Computes `LabeledExpand(prk, label, info, L)` per RFC 9180 §4 using HKDF-SHA256.
@@ -50,17 +150,43 @@ pub fun LabeledExpand(
 	if length < 0 || length > 255 * 32 {
 		return .Err(HpkeError.New(.InvalidOutputLength, "hpke: LabeledExpand length must be in 0..=8160"))
 	}
-	let labeledInfo = List[U8].WithCapacity(2 + HPKE_VERSION_LABEL.Len() + suiteId.Len() + label.Len() + info.Len())
-	labeledInfo.Push(((length >> 8) & 0xff) as U8)
-	labeledInfo.Push((length & 0xff) as U8)
-	labeledInfo.AppendSlice(HPKE_VERSION_LABEL)
-	labeledInfo.AppendSlice(suiteId)
-	labeledInfo.AppendSlice(label)
-	labeledInfo.AppendSlice(info)
-	let res = crypto.HkdfExpandSha256(prk, labeledInfo.AsSlice(), length)
-	crypto.Zeroize(labeledInfo.AsSlice())
-	match res {
-		.Ok(out) => .Ok(out)
-		.Err(e) => .Err(HpkeError.New(.InvalidOutputLength, e.message))
+	let out = List[U8].WithCapacity(length)
+	if length == 0 {
+		return .Ok(out)
 	}
+	var hmacKey = HmacSha256Key.New(prk)
+	let lenBuf: Array[U8, 2] = [((length >> 8) & 0xff) as U8, (length & 0xff) as U8]
+	let nBlocks = (length + 31) / 32
+	var prev: Array[U8, 32] = Array.Zero()
+	var ctrBuf: Array[U8, 1] = [1u8]
+	var counter: I64 = 1
+	for counter <= nBlocks {
+		ctrBuf[0] = counter as U8
+		var inner = hash.Sha256Hasher.New()
+		inner.Update(hmacKey.ipad.AsSlice())
+		if counter > 1 {
+			inner.Update(prev.AsSlice())
+		}
+		inner.Update(lenBuf.AsSlice())
+		inner.Update(HPKE_VERSION_LABEL)
+		inner.Update(suiteId)
+		inner.Update(label)
+		inner.Update(info)
+		inner.Update(ctrBuf.AsSlice())
+		let innerDigest = inner.Finish()
+
+		var outer = hash.Sha256Hasher.New()
+		outer.Update(hmacKey.opad.AsSlice())
+		outer.Update(innerDigest.AsSlice())
+		prev = outer.Finish()
+		crypto.Zeroize(innerDigest.AsSlice())
+
+		let remain = length - out.Len()
+		let take = if remain < 32 { remain } else { 32 }
+		out.AppendSlice(prev.AsSlice()[0..take])
+		counter += 1
+	}
+	crypto.Zeroize(prev.AsSlice())
+	hmacKey.Zeroize()
+	.Ok(out)
 }

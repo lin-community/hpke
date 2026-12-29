@@ -99,3 +99,41 @@ fun BenchHpkeSeal1KB_ChaCha20(b: ^testing.Bench) {
 		}
 	}
 }
+
+@Bench
+fun BenchHpkeLabeledKdf(b: ^testing.Bench) {
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let suiteId = suite.SuiteId()
+	let ikm = MakeBenchPayload(32)
+	let info = b"hpke-bench-context-info"
+	b.Iter { =>
+		let prk = LabeledExtract(suiteId.AsSlice(), b"", b"secret", ikm.AsSlice())
+		match LabeledExpand(suiteId.AsSlice(), prk.AsSlice(), b"sec", info, 32) {
+			.Ok(out) => b.Keep(out[0])
+			.Err(_) => b.Keep(0u8)
+		}
+	}
+}
+
+@Bench
+fun BenchHpkeContextSeal1KB_Aes128Gcm(b: ^testing.Bench) {
+	let seed = MakeBenchPayload(32)
+	let kp = match DeriveKeyPair(seed.AsSlice()) {
+		.Ok(k) => k
+		.Err(_) => return
+	}
+	let suite = CipherSuite.X25519HkdfSha256Aes128Gcm()
+	let setup = match SetupBaseSender(suite, kp.publicKey.AsSlice(), b"hpke-bench") {
+		.Ok(s) => s
+		.Err(_) => return
+	}
+	let sender = box setup.context
+	let pt = MakeBenchPayload(1024)
+	b.SetBytes(1024)
+	b.Iter { =>
+		match sender.Seal(b"aad", pt.AsSlice()) {
+			.Ok(ct) => b.Keep(ct.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}

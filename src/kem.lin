@@ -95,19 +95,36 @@ fun SliceToArray32(src: Slice[U8], label: String) -> Array[U8, 32] ! HpkeError {
 	.Ok(out)
 }
 
+fun RandomSeed32() -> Array[U8, 32] ! HpkeError {
+	var out: Array[U8, 32] = Array.Zero()
+	var w: I64 = 0
+	for w < 4 {
+		let v = match rand.U64() {
+			.Ok(x) => x
+			.Err(e) => {
+				crypto.Zeroize(out.AsSlice())
+				return .Err(HpkeError.New(.RngFailed, e.ToString()))
+			}
+		}
+		let off = w * 8
+		out[off] = (v & 0xffu64) as U8
+		out[off + 1] = ((v >> 8u64) & 0xffu64) as U8
+		out[off + 2] = ((v >> 16u64) & 0xffu64) as U8
+		out[off + 3] = ((v >> 24u64) & 0xffu64) as U8
+		out[off + 4] = ((v >> 32u64) & 0xffu64) as U8
+		out[off + 5] = ((v >> 40u64) & 0xffu64) as U8
+		out[off + 6] = ((v >> 48u64) & 0xffu64) as U8
+		out[off + 7] = ((v >> 56u64) & 0xffu64) as U8
+		w += 1
+	}
+	.Ok(out)
+}
+
 fun ExtractAndExpand(dh: Array[U8, 32], kemContext: Slice[U8]) -> Array[U8, 32] ! HpkeError {
 	let suiteId = KemSuiteId(.DhkemX25519HkdfSha256)
 	let eaePrk = LabeledExtract(suiteId.AsSlice(), b"", b"eae_prk", dh.AsSlice())
-	let expanded = match LabeledExpand(suiteId.AsSlice(), eaePrk.AsSlice(), b"shared_secret", kemContext, 32) {
-		.Ok(v) => v
-		.Err(e) => {
-			crypto.Zeroize(eaePrk.AsSlice())
-			return .Err(e)
-		}
-	}
+	let out = LabeledExpand32(suiteId.AsSlice(), eaePrk.AsSlice(), b"shared_secret", kemContext, 32)
 	crypto.Zeroize(eaePrk.AsSlice())
-	let out = try SliceToArray32(expanded.AsSlice(), "hpke: unexpected KEM shared secret length")
-	crypto.Zeroize(expanded.AsSlice())
 	.Ok(out)
 }
 
@@ -115,26 +132,15 @@ fun ExtractAndExpand(dh: Array[U8, 32], kemContext: Slice[U8]) -> Array[U8, 32] 
 pub fun DeriveKeyPair(ikm: Slice[U8]) -> KeyPair ! HpkeError {
 	let suiteId = KemSuiteId(.DhkemX25519HkdfSha256)
 	let dkpPrk = LabeledExtract(suiteId.AsSlice(), b"", b"dkp_prk", ikm)
-	let skList = match LabeledExpand(suiteId.AsSlice(), dkpPrk.AsSlice(), b"sk", b"", 32) {
-		.Ok(v) => v
-		.Err(e) => {
-			crypto.Zeroize(dkpPrk.AsSlice())
-			return .Err(e)
-		}
-	}
+	let sk = LabeledExpand32(suiteId.AsSlice(), dkpPrk.AsSlice(), b"sk", b"", 32)
 	crypto.Zeroize(dkpPrk.AsSlice())
-	let sk = try SliceToArray32(skList.AsSlice(), "hpke: unexpected derived private key length")
-	crypto.Zeroize(skList.AsSlice())
 	let pk = crypto.X25519Basepoint(sk)
 	.Ok(KeyPair{ privateKey: sk; publicKey: pk })
 }
 
 /// Generates a fresh random `DHKEM(X25519, HKDF-SHA256)` key pair using the OS CSPRNG.
 pub fun GenerateKeyPair() -> KeyPair ! HpkeError {
-	let ikm = match rand.Bytes(32) {
-		.Ok(v) => v
-		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
-	}
+	let ikm = try RandomSeed32()
 	let res = DeriveKeyPair(ikm.AsSlice())
 	crypto.Zeroize(ikm.AsSlice())
 	res
@@ -171,10 +177,7 @@ pub fun EncapWithSeed(pkR: Slice[U8], ikmE: Slice[U8]) -> EncapResult ! HpkeErro
 
 /// Randomized `DHKEM(X25519, HKDF-SHA256)` encapsulation using the OS CSPRNG.
 pub fun Encap(pkR: Slice[U8]) -> EncapResult ! HpkeError {
-	let ikmE = match rand.Bytes(32) {
-		.Ok(v) => v
-		.Err(e) => return .Err(HpkeError.New(.RngFailed, e.ToString()))
-	}
+	let ikmE = try RandomSeed32()
 	let res = EncapWithSeed(pkR, ikmE.AsSlice())
 	crypto.Zeroize(ikmE.AsSlice())
 	res

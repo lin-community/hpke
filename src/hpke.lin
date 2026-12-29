@@ -109,9 +109,13 @@ fun RunKeySchedule(
 ) -> KeyScheduleMaterial ! HpkeError {
 	try VerifyPskInputs(mode, psk, pskId)
 	let suiteId = suite.SuiteId()
+	let suiteSlice = suiteId.AsSlice()
 
-	let pskIdHash = LabeledExtract(suiteId.AsSlice(), b"", b"psk_id_hash", pskId)
-	let infoHash = LabeledExtract(suiteId.AsSlice(), b"", b"info_hash", info)
+	// Empty-salt HMAC-SHA256 key reused for both psk_id_hash and info_hash.
+	var emptySaltKey = HmacSha256Key.New(b"")
+	let pskIdHash = emptySaltKey.LabeledExtract(suiteSlice, b"psk_id_hash", pskId)
+	let infoHash = emptySaltKey.LabeledExtract(suiteSlice, b"info_hash", info)
+	emptySaltKey.Zeroize()
 
 	var ksCtx: Array[U8, 65] = Array.Zero()
 	ksCtx[0] = mode.Id()
@@ -122,41 +126,23 @@ fun RunKeySchedule(
 		i += 1
 	}
 
-	let secret = LabeledExtract(suiteId.AsSlice(), sharedSecret, b"secret", psk)
-
-	let keyList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"key", ksCtx.AsSlice(), suite.aead.Nk()) {
-		.Ok(v) => v
-		.Err(e) => {
-			crypto.Zeroize(secret.AsSlice())
-			return .Err(e)
-		}
-	}
-	let nonceList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"base_nonce", ksCtx.AsSlice(), suite.aead.Nn()) {
-		.Ok(v) => v
-		.Err(e) => {
-			crypto.Zeroize(secret.AsSlice())
-			crypto.Zeroize(keyList.AsSlice())
-			return .Err(e)
-		}
-	}
-	let expList = match LabeledExpand(suiteId.AsSlice(), secret.AsSlice(), b"exp", ksCtx.AsSlice(), suite.kdf.Nh()) {
-		.Ok(v) => v
-		.Err(e) => {
-			crypto.Zeroize(secret.AsSlice())
-			crypto.Zeroize(keyList.AsSlice())
-			crypto.Zeroize(nonceList.AsSlice())
-			return .Err(e)
-		}
-	}
+	let secret = LabeledExtract(suiteSlice, sharedSecret, b"secret", psk)
+	var secretKey = HmacSha256Key.New(secret.AsSlice())
 	crypto.Zeroize(secret.AsSlice())
 
-	let cipherRes = AeadCipher.New(suite.aead, keyList.AsSlice())
-	crypto.Zeroize(keyList.AsSlice())
+	let nk = suite.aead.Nk()
+	let keyArr = secretKey.LabeledExpand32(suiteSlice, b"key", ksCtx.AsSlice(), nk)
+	let nonceArr = secretKey.LabeledExpand32(suiteSlice, b"base_nonce", ksCtx.AsSlice(), suite.aead.Nn())
+	let exporterSecret = secretKey.LabeledExpand32(suiteSlice, b"exp", ksCtx.AsSlice(), suite.kdf.Nh())
+	secretKey.Zeroize()
+
+	let cipherRes = AeadCipher.New(suite.aead, keyArr.AsSlice()[0..nk])
+	crypto.Zeroize(keyArr.AsSlice())
 	let cipher = match cipherRes {
 		.Ok(c) => c
 		.Err(e) => {
-			crypto.Zeroize(nonceList.AsSlice())
-			crypto.Zeroize(expList.AsSlice())
+			crypto.Zeroize(nonceArr.AsSlice())
+			crypto.Zeroize(exporterSecret.AsSlice())
 			return .Err(e)
 		}
 	}
@@ -164,18 +150,10 @@ fun RunKeySchedule(
 	var baseNonce: Array[U8, 12] = Array.Zero()
 	i = 0
 	for i < 12 {
-		baseNonce[i] = nonceList[i]
+		baseNonce[i] = nonceArr[i]
 		i += 1
 	}
-	crypto.Zeroize(nonceList.AsSlice())
-
-	var exporterSecret: Array[U8, 32] = Array.Zero()
-	i = 0
-	for i < 32 {
-		exporterSecret[i] = expList[i]
-		i += 1
-	}
-	crypto.Zeroize(expList.AsSlice())
+	crypto.Zeroize(nonceArr.AsSlice())
 
 	.Ok(KeyScheduleMaterial{
 		cipher: cipher
@@ -186,13 +164,28 @@ fun RunKeySchedule(
 }
 
 /// Computes `base_nonce XOR I2OSP(seq, 12)` per RFC 9180 §5.2.
+@Inline
+@NoGC
 fun ComputeNonce(baseNonce: Array[U8, 12], seq: U128) -> Array[U8, 12] {
 	var nonce = baseNonce
-	var i: I64 = 0
-	for i < 12 {
-		let shift = ((11 - i) * 8) as U128
-		nonce[i] ^= ((seq >> shift) & 0xffu128) as U8
-		i += 1
+	if seq == 0u128 {
+		return nonce
+	}
+	let lo = seq as U64
+	nonce[11] ^= (lo & 0xffu64) as U8
+	nonce[10] ^= ((lo >> 8u64) & 0xffu64) as U8
+	nonce[9] ^= ((lo >> 16u64) & 0xffu64) as U8
+	nonce[8] ^= ((lo >> 24u64) & 0xffu64) as U8
+	nonce[7] ^= ((lo >> 32u64) & 0xffu64) as U8
+	nonce[6] ^= ((lo >> 40u64) & 0xffu64) as U8
+	nonce[5] ^= ((lo >> 48u64) & 0xffu64) as U8
+	nonce[4] ^= ((lo >> 56u64) & 0xffu64) as U8
+	let hi = (seq >> 64u128) as U32
+	if hi != 0u32 {
+		nonce[3] ^= (hi & 0xffu32) as U8
+		nonce[2] ^= ((hi >> 8u32) & 0xffu32) as U8
+		nonce[1] ^= ((hi >> 16u32) & 0xffu32) as U8
+		nonce[0] ^= ((hi >> 24u32) & 0xffu32) as U8
 	}
 	nonce
 }
