@@ -1,6 +1,19 @@
 # hpke
 
-Pure-Lin implementation of [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180) Hybrid Public Key Encryption (HPKE) with zero external dependencies (built directly on `std.crypto` and `std.rand`).
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin implementation of [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180) Hybrid Public Key Encryption (HPKE) with zero external dependencies (built directly on `std.crypto` and `std.rand`), with `@NoGC` pure AEAD/KDF/KEM metadata and suite-id helpers.
+
+## Requirements
+
+- [Lin](https://github.com/linlang-dev/lin) `>= 0.22.0`
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/hpke" = "0.1.1"
+```
 
 ## Supported Algorithms
 
@@ -51,12 +64,13 @@ fun Example() -> Unit ! hpke.HpkeError {
 }
 ```
 
-## Testing
+## Testing & Benchmarks
 
 ```zsh
 lin fmt --check
 lin check --deny-warnings
 lin test --no-cache
+lin bench . --samples 5 --time 200ms
 ```
 
 Tests verify byte-for-byte compliance against official RFC 9180 Appendix A.1 (`AES-128-GCM`, Base + PSK) and Appendix A.2 (`ChaCha20Poly1305`, Base + PSK) Known-Answer Test vectors, `AES-256-GCM` round-trips, secret export, AAD tamper rejection, and sequence number overflow rejection.
