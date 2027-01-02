@@ -6,13 +6,13 @@
 
 ## 环境要求
 
-- [Lin](https://github.com/linlang-dev/lin) `>= 0.22.0-rc.1`
+- [Lin](https://github.com/linlang-dev/lin) `>= 0.22.0`
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/hpke" = "0.1.2"
+"lin-community/hpke" = "0.1.4"
 ```
 
 ## 支持的算法

@@ -6,13 +6,13 @@ Pure-Lin implementation of [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180) Hy
 
 ## Requirements
 
-- [Lin](https://github.com/linlang-dev/lin) `>= 0.22.0-rc.1`
+- [Lin](https://github.com/linlang-dev/lin) `>= 0.22.0`
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/hpke" = "0.1.2"
+"lin-community/hpke" = "0.1.4"
 ```
 
 ## Supported Algorithms
