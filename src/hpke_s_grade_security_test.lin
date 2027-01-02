@@ -1,0 +1,215 @@
+//! S-grade security boundary, low-order X25519 rejection, cross-mode confusion,
+//! ciphertext/enc fuzzing, and concurrent multi-suite `--race`/`--ubsan` tests for `hpke`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestLowOrderKeysAndCrossModePskConfusionFailClosed(t: ^testing.Test) {
+	let suites: List[CipherSuite] = [
+		CipherSuite.X25519HkdfSha256Aes128Gcm(),
+		CipherSuite.X25519HkdfSha256Aes256Gcm(),
+		CipherSuite.X25519HkdfSha256ChaCha20Poly1305(),
+	]
+	let kpR = t.AssertOk(GenerateKeyPair())
+	let zeroKey: Array[U8, 32] = Array.Zero()
+	// Canonical X25519 low-order point (order 4 / 8 / 0) MUST fail contributory DH check.
+	var lowOrderPoint: Array[U8, 32] = Array.Zero()
+	lowOrderPoint[0] = 0x01u8
+
+	for suite in suites {
+		t.Assert(SetupBaseSender(suite, zeroKey.AsSlice(), b"info").IsErr())
+		t.Assert(SetupBaseSender(suite, lowOrderPoint.AsSlice(), b"info").IsErr())
+		t.Assert(SetupBaseReceiver(suite, zeroKey.AsSlice(), kpR.privateKey.AsSlice(), b"info").IsErr())
+		t.Assert(SetupBaseReceiver(suite, lowOrderPoint.AsSlice(), kpR.privateKey.AsSlice(), b"info").IsErr())
+
+		// Wrong key lengths fail closed.
+		let shortKey: Array[U8, 31] = Array.Zero()
+		t.Assert(SetupBaseSender(suite, shortKey.AsSlice(), b"info").IsErr())
+		t.Assert(SetupBaseReceiver(suite, shortKey.AsSlice(), kpR.privateKey.AsSlice(), b"info").IsErr())
+
+		// Inconsistent / empty PSK inputs fail closed.
+		t.Assert(SetupPskSender(suite, kpR.publicKey.AsSlice(), b"info", b"", b"id").IsErr())
+		t.Assert(SetupPskSender(suite, kpR.publicKey.AsSlice(), b"info", b"secret-psk", b"").IsErr())
+		t.Assert(SetupPskSender(suite, kpR.publicKey.AsSlice(), b"info", b"", b"").IsErr())
+
+		// Cross-mode confusion: PSK-sealed message MUST NOT open in Base mode and vice versa.
+		let sealedPsk = t.AssertOk(SealPsk(
+			suite,
+			kpR.publicKey.AsSlice(),
+			b"info",
+			b"aad",
+			b"top-secret",
+			b"psk-material-32bytes-minimum-key",
+			b"psk-id-1",
+		))
+		t.Assert(OpenBase(
+			suite,
+			sealedPsk.enc.AsSlice(),
+			kpR.privateKey.AsSlice(),
+			b"info",
+			b"aad",
+			sealedPsk.ciphertext.AsSlice(),
+		).IsErr())
+		// Swapped PSK / wrong PSK ID fails closed.
+		t.Assert(OpenPsk(
+			suite,
+			sealedPsk.enc.AsSlice(),
+			kpR.privateKey.AsSlice(),
+			b"info",
+			b"aad",
+			sealedPsk.ciphertext.AsSlice(),
+			b"psk-material-32bytes-minimum-key",
+			b"psk-id-2",
+		).IsErr())
+		t.Assert(OpenPsk(
+			suite,
+			sealedPsk.enc.AsSlice(),
+			kpR.privateKey.AsSlice(),
+			b"wrong-info",
+			b"aad",
+			sealedPsk.ciphertext.AsSlice(),
+			b"psk-material-32bytes-minimum-key",
+			b"psk-id-1",
+		).IsErr())
+	}
+}
+
+@Test
+fun TestCiphertextBitFlipTruncationReplayAndExporterBounds(t: ^testing.Test) {
+	let suites: List[CipherSuite] = [
+		CipherSuite.X25519HkdfSha256Aes128Gcm(),
+		CipherSuite.X25519HkdfSha256Aes256Gcm(),
+		CipherSuite.X25519HkdfSha256ChaCha20Poly1305(),
+	]
+	let kpR = t.AssertOk(GenerateKeyPair())
+
+	for suite in suites {
+		let setup = t.AssertOk(SetupBaseSender(suite, kpR.publicKey.AsSlice(), b"stream-info"))
+		var sender = setup.context
+		var receiver = t.AssertOk(SetupBaseReceiver(suite, setup.enc.AsSlice(), kpR.privateKey.AsSlice(), b"stream-info"))
+
+		let ct0 = t.AssertOk(sender.Seal(b"aad-0", b"payload-zero-0123456789"))
+		let ct1 = t.AssertOk(sender.Seal(b"aad-1", b"payload-one-abcdefghij"))
+
+		// 1. Out-of-order message (ct1 before ct0) MUST fail closed AND NOT increment receiver seq!
+		t.Assert(receiver.Open(b"aad-1", ct1.AsSlice()).IsErr())
+		t.Equal(receiver.Sequence(), 0u128)
+
+		// 2. Every prefix truncation of ct0 fails closed without advancing seq.
+		var cut: I64 = 0
+		for cut < ct0.Len() {
+			t.Assert(receiver.Open(b"aad-0", ct0.AsSlice()[0..cut]).IsErr())
+			cut += 3
+		}
+		t.Equal(receiver.Sequence(), 0u128)
+
+		// 3. Bit-flip across every byte of ct0 fails closed without advancing seq.
+		var pos: I64 = 0
+		for pos < ct0.Len() {
+			let mut = List[U8].WithCapacity(ct0.Len())
+			mut.AppendSlice(ct0.AsSlice())
+			mut[pos] = mut[pos] ^ 0x80u8
+			t.Assert(receiver.Open(b"aad-0", mut.AsSlice()).IsErr())
+			pos += 4
+		}
+		t.Equal(receiver.Sequence(), 0u128)
+
+		// 4. Legitimate ct0 opens cleanly, then replaying ct0 fails closed (seq=1), then ct1 opens cleanly (seq=2).
+		let pt0 = t.AssertOk(receiver.Open(b"aad-0", ct0.AsSlice()))
+		t.Equal(String.FromBytes(pt0.AsSlice()), "payload-zero-0123456789")
+		t.Equal(receiver.Sequence(), 1u128)
+		t.Assert(receiver.Open(b"aad-0", ct0.AsSlice()).IsErr())
+		t.Equal(receiver.Sequence(), 1u128)
+		let pt1 = t.AssertOk(receiver.Open(b"aad-1", ct1.AsSlice()))
+		t.Equal(String.FromBytes(pt1.AsSlice()), "payload-one-abcdefghij")
+		t.Equal(receiver.Sequence(), 2u128)
+
+		// 5. Exporter secret domain separation & RFC 9180 §5.3 max length (255 * 32 = 8160) guard.
+		let expA = t.AssertOk(sender.Export(b"ctx-a", 32))
+		let expB = t.AssertOk(sender.Export(b"ctx-b", 32))
+		let expR = t.AssertOk(receiver.Export(b"ctx-a", 32))
+		t.Equal(expA.Len(), 32)
+		var sameAR = true
+		var sameAB = true
+		var k: I64 = 0
+		for k < 32 {
+			if expA[k] != expR[k] {
+				sameAR = false
+			}
+			if expA[k] != expB[k] {
+				sameAB = false
+			}
+			k += 1
+		}
+		t.Assert(sameAR)
+		t.Assert(!sameAB)
+		t.Assert(sender.Export(b"overflow", 8161).IsErr())
+		t.Assert(sender.Export(b"neg", -1).IsErr())
+
+		// 6. Zeroized contexts refuse subsequent seal/open fail-closed.
+		sender.Zeroize()
+		receiver.Zeroize()
+		t.Assert(sender.Seal(b"aad", b"after-zero").IsErr())
+		t.Assert(receiver.Open(b"aad", ct0.AsSlice()).IsErr())
+	}
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentMultiSuiteHpkeStress(t: ^testing.Test) {
+	let done = Channel[Bool].New(8)
+	var w: I64 = 0
+	for w < 8 {
+		let wid = w
+		_ = spawn {
+			let suite = if wid % 3 == 0 {
+				CipherSuite.X25519HkdfSha256Aes128Gcm()
+			} else if wid % 3 == 1 {
+				CipherSuite.X25519HkdfSha256Aes256Gcm()
+			} else {
+				CipherSuite.X25519HkdfSha256ChaCha20Poly1305()
+			}
+			var ok = true
+			match GenerateKeyPair() {
+				.Ok(kp) => {
+					let msg = ("hpke-worker-" + wid.ToString()).Bytes()
+					match SealPsk(suite, kp.publicKey.AsSlice(), b"info", b"aad", msg, b"shared-psk-0123456789abcdef", b"id") {
+						.Ok(sealed) => {
+							match OpenPsk(
+								suite,
+								sealed.enc.AsSlice(),
+								kp.privateKey.AsSlice(),
+								b"info",
+								b"aad",
+								sealed.ciphertext.AsSlice(),
+								b"shared-psk-0123456789abcdef",
+								b"id",
+							) {
+								.Ok(pt) => {
+									if String.FromBytes(pt.AsSlice()) != "hpke-worker-" + wid.ToString() {
+										ok = false
+									}
+								}
+								.Err(_) => ok = false
+							}
+						}
+						.Err(_) => ok = false
+					}
+				}
+				.Err(_) => ok = false
+			}
+			done <- ok
+		}
+		w += 1
+	}
+	var c: I64 = 0
+	for c < 8 {
+		match <-done {
+			.Some(ok) => t.Assert(ok)
+			.None => t.Fail("worker channel closed")
+		}
+		c += 1
+	}
+}

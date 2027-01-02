@@ -1,6 +1,6 @@
 [package]
 name = "hpke"
-version = "0.1.4"
+version = "0.1.5"
 lin = ">=0.22.0"
 entry = "src"
 description = "Pure-Lin RFC 9180 Hybrid Public Key Encryption (HPKE) library."
